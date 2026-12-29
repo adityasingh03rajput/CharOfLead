@@ -174,7 +174,53 @@ const MAZE_WALLS = [
 	[Vector2(-0.4, 4), Vector2(8.4, 4)]     # C: spans x 0..8 at z 4
 ]
 
-# ── Public API ─────────────────────────────────────────────────────────────────
+# ── Public API (N-player: any assigned bot PID 1..32 on the authority) ────────
+func _is_blue_ai() -> bool:
+	return (ai_player_id % 2) == 0
+
+
+func _is_red_ai() -> bool:
+	return (ai_player_id % 2) == 1
+
+
+func _enemy_pid() -> int:
+	if ai_player_id == 1: return 2
+	if ai_player_id == 2: return 1
+	var best := 0
+	var best_dist := INF
+	if _body_3d == null or not is_instance_valid(_body_3d):
+		return (2 if _is_red_ai() else 1)
+	for entry in NetworkManager.get_roster():
+		var pid := int(entry.get("pid", 0))
+		if pid <= 0 or pid == ai_player_id or (pid % 2) == (ai_player_id % 2):
+			continue
+		if is_instance_valid(GameManager) and GameManager.get_health(pid) <= 0.0:
+			continue
+		var e3 = get_tree().get_first_node_in_group("p%d_body_3d" % pid)
+		if e3 == null or not (e3 is Node3D):
+			continue
+		var d: float = (e3 as Node3D).global_position.distance_to((_body_3d as Node3D).global_position)
+		if d < best_dist:
+			best_dist = d
+			best = pid
+	return best if best > 0 else (2 if _is_red_ai() else 1)
+
+
+func _refresh_enemy_targets() -> void:
+	if ai_player_id <= 2 or not is_instance_valid(get_tree()):
+		return
+	var pid := _enemy_pid()
+	if pid <= 0:
+		return
+	var cur = _enemy_3d if GameManager.is_3d_mode else _enemy_2d
+	if is_instance_valid(cur) and int(cur.get("player_id")) == pid:
+		return
+	var e3 = get_tree().get_first_node_in_group("p%d_body_3d" % pid)
+	var e2 = get_tree().get_first_node_in_group("p%d_body_2d" % pid)
+	if is_instance_valid(e3): _enemy_3d = e3 as CharacterBody3D
+	if is_instance_valid(e2): _enemy_2d = e2 as CharacterBody2D
+
+
 ## Called by Main after spawning players.
 func setup(body3d: CharacterBody3D, body2d: CharacterBody2D,
 		enemy3d: CharacterBody3D, enemy2d: CharacterBody2D) -> void:
@@ -319,6 +365,8 @@ func _process(delta: float) -> void:
 
 
 func _process_prof(delta: float) -> void:
+	if NetworkManager and NetworkManager.is_online and not NetworkManager.is_server_authority():
+		return
 	if not _enabled:
 		return
 	if not is_instance_valid(GameManager):
@@ -376,6 +424,7 @@ func _process_prof(delta: float) -> void:
 	_virt_rise = 0.0
 	_virt_boost = false
 
+	_refresh_enemy_targets()
 	if GameManager.is_3d_mode:
 		_tick_3d(delta)
 	else:
@@ -648,7 +697,7 @@ func _tick_3d(delta: float) -> void:
 		_ai_3d_evade(to_enemy)
 
 	# AI defender (P2 in 3D) uses the AEGIS shield kit: field on approach, guard up close.
-	if ai_player_id == 2:
+	if _is_blue_ai():
 		_update_shield_3d(dist)
 		_update_glue_3d(dist, to_enemy)
 		_update_antman_3d(delta, dist, to_enemy)
@@ -657,7 +706,7 @@ func _tick_3d(delta: float) -> void:
 ## Blue (AI, 3D): throws up a Glue Wall between himself and Iron Man when Red
 ## is close / has line of sight and is pressing the attack.
 func _update_glue_3d(dist: float, to_enemy: Vector3) -> void:
-	if ai_player_id != 2 or GameManager.is_armed(2) or _glue_cd > 0.0:
+	if not _is_blue_ai() or GameManager.is_armed(ai_player_id) or _glue_cd > 0.0:
 		return
 	if _body_3d == null or not is_instance_valid(_body_3d):
 		return
@@ -770,7 +819,7 @@ func _tick_fighter_3d(delta: float) -> void:
 	_f_fly_timer = maxf(0.0, _f_fly_timer - delta)
 
 	# Invasion grace: a landed hit opens 0.46 s before the next one can start.
-	var enemy_id: int = 2 if ai_player_id == 1 else 1
+	var enemy_id: int = _enemy_pid()
 	var enemy_hp: float = float(GameManager.get_health(enemy_id)) if is_instance_valid(GameManager) else 100.0
 	if enemy_hp < _f_last_enemy_hp - 0.05:
 		_f_grace = F_GRACE
@@ -1130,7 +1179,7 @@ func _ai_3d_evade(to_enemy: Vector3) -> void:
 	_virt_move = nav_dir
 	_ai_cam_yaw = atan2(nav_dir.x, nav_dir.y)
 
-	if ai_player_id == 2 and not GameManager.is_armed(2):
+	if _is_blue_ai() and not GameManager.is_armed(ai_player_id):
 		_maybe_plant_clone_3d(evade_target)
 
 	if abs(dodge) > 0.75 and randf() < (0.08 if ai_difficulty == 2 else 0.04):
@@ -1170,9 +1219,8 @@ func _maybe_plant_clone_3d(preferred_pos: Vector3) -> void:
 	# Anchors are placed in secret while Red is not watching. Never while hurt,
 	# low, or inside Red's line of sight: being attacked must not spawn a
 	# double next to Blue (that read as "every hit duplicates Blue").
-	if _hurt_timer > 0.0 or _plant_lock > 0.0 or _health_ratio(2) < 0.45 \
+	if _hurt_timer > 0.0 or _plant_lock > 0.0 or _health_ratio(ai_player_id) < 0.45 \
 			or _has_line_of_sight_3d() or _red_can_see_blue_3d():
-		return
 		return
 	var pos := preferred_pos
 	pos.x = clampf(pos.x, -11.0, 11.0)
@@ -1183,7 +1231,7 @@ func _maybe_plant_clone_3d(preferred_pos: Vector3) -> void:
 		if c.global_position.distance_to(pos) < 3.0:
 			return
 	_virt_clone_pos = pos
-	print("[CLONE] AI plant num=%d pos=%s hp=%.0f hurt=%.2f lock=%.2f" % [_valid_blue_clones().size() + 1, str(pos), GameManager.get_health(2), _hurt_timer, _plant_lock])
+	print("[CLONE] AI plant pid=%d num=%d pos=%s hp=%.0f hurt=%.2f lock=%.2f" % [ai_player_id, _valid_blue_clones().size() + 1, str(pos), GameManager.get_health(ai_player_id), _hurt_timer, _plant_lock])
 	_clone_timer = 9.0 if ai_difficulty == 2 else 14.0
 
 
@@ -1206,13 +1254,13 @@ func _red_can_see_blue_3d() -> bool:
 
 
 func _should_body_hop_3d(dist: float) -> bool:
-	if ai_player_id != 2 or GameManager.is_armed(2) or _body_hop_timer > 0.0:
+	if not _is_blue_ai() or GameManager.is_armed(ai_player_id) or _body_hop_timer > 0.0:
 		return false
 	var clones: Array = _valid_blue_clones()
 	if clones.is_empty():
 		return false
 	var hidden := not _has_line_of_sight_3d()
-	var low_health := _health_ratio(2) < 0.45
+	var low_health := _health_ratio(ai_player_id) < 0.45
 	return hidden and (dist < 18.0 or low_health)
 
 
@@ -1236,7 +1284,7 @@ func _ai_3d_body_hop() -> void:
 
 func _valid_blue_clones() -> Array:
 	var clones: Array = []
-	for c in get_tree().get_nodes_in_group("p2_body_3d"):
+	for c in get_tree().get_nodes_in_group("p%d_body_3d" % ai_player_id):
 		if c == _body_3d:
 			continue
 		if not is_instance_valid(c):
@@ -1430,7 +1478,7 @@ func _tick_2d(delta: float) -> void:
 		if is_ai_armed:
 			_state = AIState.STRAFE if dist < 560.0 and _has_line_of_sight_2d() else AIState.SEEK
 		else:
-			if (dist < 420.0 or _health_ratio(ai_player_id) < 0.5) and _grapple_timer <= 0.0 and ai_player_id == 1:
+			if (dist < 420.0 or _health_ratio(ai_player_id) < 0.5) and _grapple_timer <= 0.0 and _is_red_ai():
 				_state = AIState.GRAPPLE
 			else:
 				_state = AIState.EVADE
@@ -1530,7 +1578,7 @@ func _ai_2d_evade(to_enemy: Vector2) -> void:
 
 func _ai_2d_grapple_escape(to_enemy: Vector2) -> void:
 	_ai_2d_evade(to_enemy)
-	if ai_player_id != 1 or GameManager.is_armed(1):
+	if not _is_red_ai() or GameManager.is_armed(ai_player_id):
 		return
 	# Red is the 2D grappler. Grapple is a two-press action: first opens the reticle,
 	# second fires it. Read the player's grapple state so the AI can respond correctly.

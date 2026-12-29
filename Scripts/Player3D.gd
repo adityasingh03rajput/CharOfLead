@@ -34,6 +34,17 @@ const WPN_BOMB    = 3
 @export var player_id:     int   = 1
 @export var is_hunter:     bool  = false
 var ai_controller:        Node  = null
+## True on the peer that owns this player (or in offline 2P/split-screen).
+var is_local: bool = true
+## Latest authoritative input packet received over NetBus for this body.
+var _net_inp: Dictionary = {}
+## Snapshot transform target for remote (non-authority) bodies.
+var _snap_pos: Vector3 = Vector3.ZERO
+var _snap_vel: Vector3 = Vector3.ZERO
+var _snap_yaw: float = 0.0
+var _snap_valid: bool = false
+var _input_seq: int = 0
+var _pending_clone_pos: Variant = null
 @export var walk_speed:    float = 4.5
 @export var run_speed:     float = 8.0
 @export var gravity:       float = 20.0
@@ -135,13 +146,22 @@ static var clone_counter:  int   = 0
 var _selector_ui: CanvasLayer
 
 # ── Input action strings ──────────────────────────────────────────────────────
-@onready var _input_pid: int = 1 if (NetworkManager and NetworkManager.is_online) else player_id
-@onready var _act_up:    String = "p%d_up"    % _input_pid
-@onready var _act_down:  String = "p%d_down"  % _input_pid
-@onready var _act_left:  String = "p%d_left"  % _input_pid
-@onready var _act_right: String = "p%d_right" % _input_pid
-@onready var _act_jump:  String = "p%d_jump"  % _input_pid
-@onready var _act_fire:  String = "p%d_fire"  % _input_pid
+# Only two physical action layouts exist (P1 = AEGIS keyboard, P2 = numpad);
+# extra online players pick the layout for their parity (odd = P1, even = P2).
+@onready var _act_up:    String = "p%d_up"    % _key_slot()
+@onready var _act_down:  String = "p%d_down"  % _key_slot()
+@onready var _act_left:  String = "p%d_left"  % _key_slot()
+@onready var _act_right: String = "p%d_right" % _key_slot()
+@onready var _act_jump:  String = "p%d_jump"  % _key_slot()
+@onready var _act_fire:  String = "p%d_fire"  % _key_slot()
+
+
+func _key_slot() -> int:
+	return 1 if (player_id % 2 == 1) else 2
+
+
+func _refresh_is_local() -> void:
+	is_local = (not NetworkManager.is_online) or NetworkManager.local_pid() == player_id
 
 # ── Sub-systems (Node3D to avoid class_name resolution at script-load time) ───
 var _skeleton:  Node3D
@@ -220,7 +240,14 @@ var _implant_cd:  float = 0.0
 
 
 func _ready() -> void:
+	_refresh_is_local()
 	add_to_group("p%d_body_3d" % player_id)
+	if NetworkManager:
+		if not NetworkManager.is_registered_netbus_handler("input"):
+			NetworkManager.register_handler("input", _on_netbus_input)
+		if not NetworkManager.is_registered_netbus_handler("clone_plant"):
+			NetworkManager.register_handler("clone_plant", _on_netbus_clone_plant)
+
 
 	var data: Resource = _DataScript.new()
 	data.team_color = Color(0.85, 0.15, 0.15) if player_id == 1 else Color(0.2, 0.4, 0.95)
@@ -237,16 +264,19 @@ func _ready() -> void:
 	add_child(_weapon)
 
 	# P2 gets the AEGIS defensive / shield kit (Aegis Field, Guard/Parry, Evade).
-	if player_id == 2 and not is_idle_clone:
+	# AI-driven clones get the shield too (GameManager._live_p2_kit ignores idle
+	# clones, so their shield never soaks hits meant for real Blue).
+	if player_id == 2 and (not is_idle_clone or ai_controller != null):
 		_shield = _ShieldScript.new()
 		_shield.name = "AegisShield"
 		add_child(_shield)
 		_shield.call("init", self)
-		# P2 also carries the ANT-MAN Pym Particle kit in 3D (shrink / giant / punch / stomp).
-		_ant = _AntScript.new()
-		_ant.name = "AntManPowers"
-		add_child(_ant)
-		_ant.call("init", self)
+		if not is_idle_clone:
+			# Real P2 also carries the ANT-MAN Pym Particle kit in 3D.
+			_ant = _AntScript.new()
+			_ant.name = "AntManPowers"
+			add_child(_ant)
+			_ant.call("init", self)
 
 	_skeleton = _SkelScript.new()
 	add_child(_skeleton)
@@ -388,84 +418,99 @@ func _physics_process(delta: float) -> void:
 	GameManager.prof_add("p3d", __pt)
 
 
-func _physics_process_prof(delta: float) -> void:
-	if NetworkManager.is_online and not is_multiplayer_authority():
-		_remote_anim(delta)
-		return
+## Build a world-space virtual input packet from this peer's real keyboard/mouse.
+## The exact same dictionary schema is consumed by AIController virtual inputs
+## and by NetBus "input" messages on the authoritative peer.
+func _gather_local_input() -> Dictionary:
+	var slot := _key_slot()
+	var cam := get_viewport().get_camera_3d()
+	var cf := Vector3(0.0, 0.0, -1.0)
+	var cr := Vector3(1.0, 0.0, 0.0)
+	if cam:
+		cf = -cam.global_transform.basis.z
+		cr =  cam.global_transform.basis.x
+		cf.y = 0.0
+		if cf.length_squared() < 0.001: cf = cam.global_transform.basis.y; cf.y = 0.0
+		cf = cf.normalized()
+		cr.y = 0.0; cr = cr.normalized()
+	var raw_dir := Input.get_vector(_act_left, _act_right, _act_up, _act_down)
+	# Camera-relative local input becomes a world-space XZ vector for all consumers.
+	var world_dir := Vector2(cr.x * raw_dir.x + cf.x * -raw_dir.y, cr.z * raw_dir.x + cf.z * -raw_dir.y)
+	if world_dir.length() > 1.0: world_dir = world_dir.normalized()
 
-	if _weapon and is_instance_valid(_weapon):
-		_weapon.call("tick", delta)
-	if _shield and is_instance_valid(_shield):
-		_shield.call("tick", delta)
-		if not _is_dead and ai_controller == null and GameManager and not GameManager.is_armed(2) and not bool(_shield.get("manual_controls")):
-			# AEGIS shield keys (3D) — P1 (Iron Man): K guard / L dodge (S + L back roll) / 5 Aegis Field
-			#                              P2 (Blue): KP_DIVIDE guard / KP_MULTIPLY dodge (KP 5 + roll) / KP_SUBTRACT field
-			var k_guard: int = KEY_K if _input_pid == 1 else KEY_KP_DIVIDE
-			var k_dodge: int = KEY_L if _input_pid == 1 else KEY_KP_MULTIPLY
-			var k_field: int = KEY_5 if _input_pid == 1 else KEY_KP_SUBTRACT
-			var k_down: bool = Input.is_physical_key_pressed(k_guard)
-			_shield.call("set_guard", k_down)
-			var l_down: bool = Input.is_physical_key_pressed(k_dodge)
-			if l_down and not _l_prev:
-				_shield.call("try_dodge", Input.is_physical_key_pressed(KEY_S) if _input_pid == 1 else Input.is_physical_key_pressed(KEY_KP_5))
-			_l_prev = l_down
-			var f5_down: bool = Input.is_physical_key_pressed(k_field)
-			if f5_down and not _f5_prev:
-				_shield.call("try_field")
-			_f5_prev = f5_down
-	if _ant and is_instance_valid(_ant):
-		_ant.call("tick", delta)
-		if player_id == 2 and not _is_dead and ai_controller == null and GameManager and GameManager.is_3d_mode \
-				and not GameManager.is_armed(2) and not bool(_ant.get("manual_controls")):
-			# Ant-Man controls (P2 / Blue ONLY, 3D): KP 7 shrink toggle, KP 9 giant toggle, KP 0 Pym Stomp.
-			# . / KP 3 (melee_pressed below) is the embiggened punch. P1's keys are never read here.
-			var ra: bool = Input.is_physical_key_pressed(KEY_KP_7)
-			if ra and not bool(_ant_prev.get("r", false)):
-				_ant.call("toggle_shrink")
-			_ant_prev["r"] = ra
-			var ta: bool = Input.is_physical_key_pressed(KEY_KP_9)
-			if ta and not bool(_ant_prev.get("t", false)):
-				_ant.call("toggle_giant")
-			_ant_prev["t"] = ta
-			var ga: bool = Input.is_physical_key_pressed(KEY_KP_0)
-			if ga and not bool(_ant_prev.get("g", false)):
-				_ant.call("try_stomp")
-			_ant_prev["g"] = ga
-			_update_glue_input()
-	if _melee_t > 0.0: _melee_t -= delta
-	if _implant_cd > 0.0: _implant_cd -= delta
-	if glue_t > 0.0: glue_t = maxf(glue_t - delta, 0.0)
-	if _glue_cd > 0.0: _glue_cd -= delta
+	var is_prone := Input.is_physical_key_pressed(KEY_BRACKETRIGHT if slot == 1 else KEY_KP_PERIOD)
+	var inp: Dictionary = {
+		"move": world_dir,
+		"run": _get_run_input(),
+		"crouch": _get_crouch_input(),
+		"prone": is_prone,
+		"jump": Input.is_action_just_pressed(_act_jump),
+		"fly_toggle": false,
+		"fly": false,
+		"rise": 0.0,
+		"sink": 0.0,
+		"lmb": Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT),
+		"rmb": Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT),
+		"flame": Input.is_physical_key_pressed(KEY_3),
+		"press": "",
+		"melee": false,
+		"upper": false,
+		"guard": false,
+		"dodge": false,
+		"dodge_back": false,
+		"field": false,
+		"ant": "",
+		"implant_clone": _pending_clone_pos,
+		"body_hop": 0,
+		"cam_yaw": atan2(cf.x, cf.z),
+		"drift": Input.is_physical_key_pressed(KEY_ALT),
+	}
+	_pending_clone_pos = null
 
-	var on_floor := is_on_floor()
-	var ai_inp: Dictionary = {}
-	if ai_controller != null and is_instance_valid(ai_controller) and ai_controller.has_method("get_virtual_input_3d"):
-		ai_inp = ai_controller.call("get_virtual_input_3d")
-	var is_ai: bool = not ai_inp.is_empty()
-	var ai_oneshot: bool = false
+	# AEGIS shield keys (3D, unarmed defender): P1 K/L/5, P2 KP_DIVIDE/MULTIPLY/SUBTRACT
+	if _shield and is_instance_valid(_shield) and not _is_dead and ai_controller == null \
+			and GameManager and not GameManager.is_armed(player_id) and not bool(_shield.get("manual_controls")):
+		var k_guard: int = KEY_K if slot == 1 else KEY_KP_DIVIDE
+		var k_dodge: int = KEY_L if slot == 1 else KEY_KP_MULTIPLY
+		var k_field: int = KEY_5 if slot == 1 else KEY_KP_SUBTRACT
+		inp["guard"] = Input.is_physical_key_pressed(k_guard)
+		var l_down: bool = Input.is_physical_key_pressed(k_dodge)
+		if l_down and not _l_prev:
+			inp["dodge"] = true
+			inp["dodge_back"] = Input.is_physical_key_pressed(KEY_S if slot == 1 else KEY_KP_5)
+		_l_prev = l_down
+		var f_down: bool = Input.is_physical_key_pressed(k_field)
+		if f_down and not _f5_prev:
+			inp["field"] = true
+		_f5_prev = f_down
 
-	# ── Iron Man: repulsor flight toggle (AEGIS: human F / AI fighter command) ───────
+	# Ant-Man controls (P2 / Blue, 3D): KP 7 shrink, KP 9 giant, KP 0 Pym Stomp.
+	if player_id == 2 and not _is_dead and ai_controller == null and GameManager \
+			and GameManager.is_3d_mode and not GameManager.is_armed(2) \
+			and _ant and is_instance_valid(_ant) and not bool(_ant.get("manual_controls")):
+		var ra: bool = Input.is_physical_key_pressed(KEY_KP_7)
+		if ra and not bool(_ant_prev.get("r", false)):
+			inp["ant"] = "shrink"
+		_ant_prev["r"] = ra
+		var ta: bool = Input.is_physical_key_pressed(KEY_KP_9)
+		if ta and not bool(_ant_prev.get("t", false)):
+			inp["ant"] = "giant"
+		_ant_prev["t"] = ta
+		var ga: bool = Input.is_physical_key_pressed(KEY_KP_0)
+		if ga and not bool(_ant_prev.get("g", false)):
+			inp["ant"] = "stomp"
+		_ant_prev["g"] = ga
+
+	# Iron Man repulsor flight toggle + vertical thrust
 	if _is_iron_man and not _is_dead and not _has_won:
-		if is_ai:
-			if bool(ai_inp.get("fly", false)):
-				_set_flying(not _flying, on_floor)
-				ai_oneshot = true
-		else:
-			var r_down: bool = Input.is_physical_key_pressed(KEY_F)
-			if r_down and not _r_prev:
-				_set_flying(not _flying, on_floor)
-			_r_prev = r_down
-	if _flying:
-		_flight_t += delta
+		var r_down: bool = Input.is_physical_key_pressed(KEY_F)
+		if r_down and not _r_prev:
+			inp["fly_toggle"] = true
+		_r_prev = r_down
+	if Input.is_physical_key_pressed(KEY_SPACE): inp["rise"] = 1.0
+	if Input.is_physical_key_pressed(KEY_C) or Input.is_physical_key_pressed(KEY_CTRL): inp["sink"] = 1.0
 
-	# ── Ant-Man AI command channel (P2 defender brain) ───────────────────────
-	if _ant and is_instance_valid(_ant) and is_ai and not _is_dead and not _has_won:
-		var ai_ant: String = String(ai_inp.get("ant", ""))
-		if ai_ant != "":
-			_ant.call("command", ai_ant)
-			ai_oneshot = true
-
-	# ── Body-Hop selector (P2) ────────────────────────────────────────────────
+	# Body-Hop selector (P2): hold KP_ADD + press 1-9
 	if player_id == 2 and not is_idle_clone and not _is_dead \
 			and GameManager and not GameManager.is_armed(2):
 		if Input.is_physical_key_pressed(KEY_KP_ADD):
@@ -474,15 +519,113 @@ func _physics_process_prof(delta: float) -> void:
 				Engine.time_scale = 0.1
 			for i in range(1, 10):
 				if Input.is_physical_key_pressed(KEY_0 + i):
-					_try_body_hop(i)
+					inp["body_hop"] = i
 					break
 		else:
 			if _selector_ui and _selector_ui.visible:
 				_selector_ui.visible = false
 				Engine.time_scale = 1.0
 
-	# ── Idle clone: gravity only, idle pose ───────────────────────────────────
-	if is_idle_clone:
+	# Iron Man AEGIS attack kit (armed in 3D)
+	if is_hunter and GameManager and GameManager.is_armed(player_id) and not _has_won \
+			and GameManager.is_3d_mode and not _is_dead and not is_prone and _weapon and is_instance_valid(_weapon):
+		var hop_mod: bool = Input.is_physical_key_pressed(KEY_KP_ADD)
+		for pair in [[KEY_1, "chest"], [KEY_2, "salvo"], [KEY_4, "sweep"],
+				[KEY_Q, "shock"], [KEY_X, "fracture"], [KEY_E, "slam"], [KEY_T, "bomb"]]:
+			var kc: int = int(pair[0])
+			var down: bool = Input.is_physical_key_pressed(kc) and not hop_mod
+			if down and not bool(_atk_prev.get(kc, false)):
+				inp["press"] = String(pair[1])
+			_atk_prev[kc] = down
+
+	# Melee (J for P1 layout; fire action / KP 3 for P2 layout)
+	var m_down: bool = false
+	if slot == 1:
+		m_down = Input.is_physical_key_pressed(KEY_J)
+	else:
+		m_down = Input.is_action_just_pressed(_act_fire) or Input.is_physical_key_pressed(KEY_KP_3)
+	if m_down:
+		inp["melee"] = true
+
+	_input_seq += 1
+	inp["seq"] = _input_seq
+	return inp
+
+
+func _physics_process_prof(delta: float) -> void:
+	_refresh_is_local()
+	if NetworkManager.is_online and not is_multiplayer_authority():
+		_apply_snapshot_transform(delta)
+		_remote_anim(delta)
+		return
+
+	# ── Virtual input: AIController on authority, else local input, else NetBus ──
+	var ai_inp: Dictionary = {}
+	if ai_controller != null and is_instance_valid(ai_controller) and ai_controller.has_method("get_virtual_input_3d"):
+		ai_inp = ai_controller.call("get_virtual_input_3d")
+	if ai_inp.is_empty():
+		if is_local and not is_idle_clone and (not NetworkManager.is_online or NetworkManager.is_authority(player_id)):
+			ai_inp = _gather_local_input()
+			if NetworkManager.is_online and NetworkManager.is_game_started:
+				NetworkManager.send_to_authority("input", {"pid": player_id, "inp": ai_inp})
+		elif NetworkManager.is_online and not is_idle_clone:
+			ai_inp = _net_inp
+	var is_ai: bool = not ai_inp.is_empty()
+
+	if _weapon and is_instance_valid(_weapon):
+		_weapon.call("tick", delta)
+	if _shield and is_instance_valid(_shield):
+		_shield.call("tick", delta)
+		if not _is_dead and ai_controller == null and GameManager and not GameManager.is_armed(player_id) \
+				and not bool(_shield.get("manual_controls")):
+			_shield.call("set_guard", bool(ai_inp.get("guard", false)))
+			if bool(ai_inp.get("dodge", false)):
+				_shield.call("try_dodge", bool(ai_inp.get("dodge_back", false)))
+			if bool(ai_inp.get("field", false)):
+				_shield.call("try_field")
+	if _ant and is_instance_valid(_ant):
+		_ant.call("tick", delta)
+		if not _is_dead and not _has_won:
+			var ai_ant: String = String(ai_inp.get("ant", ""))
+			if ai_ant != "":
+				_ant.call("command", ai_ant)
+				if ai_controller != null and ai_controller.has_method("ack_oneshot_3d"):
+					ai_controller.call("ack_oneshot_3d")
+
+	# Glue hold-preview / grenade arc / cancel stay strictly LOCAL to this peer
+	# (they use the local camera and never go through the virtual input channel).
+	if is_local and ai_controller == null and not _is_dead \
+			and _ant and is_instance_valid(_ant) and GameManager \
+			and GameManager.is_3d_mode and not GameManager.is_armed(2):
+		_update_glue_input()
+
+	if _melee_t > 0.0: _melee_t -= delta
+	if _implant_cd > 0.0: _implant_cd -= delta
+	if glue_t > 0.0: glue_t = maxf(glue_t - delta, 0.0)
+	if _glue_cd > 0.0: _glue_cd -= delta
+
+	var on_floor := is_on_floor()
+	var ai_oneshot: bool = false
+
+	# ── Iron Man: repulsor flight toggle ─────────────────────────────────────────
+	if _is_iron_man and not _is_dead and not _has_won:
+		if bool(ai_inp.get("fly", false)) or bool(ai_inp.get("fly_toggle", false)):
+			_set_flying(not _flying, on_floor)
+			if ai_controller != null:
+				ai_oneshot = true
+	if _flying:
+		_flight_t += delta
+
+	# ── Body-Hop selector resolution (authoritative peer) ────────────────────────
+	var hop_num := int(ai_inp.get("body_hop", 0))
+	if hop_num > 0 and player_id == 2 and not is_idle_clone and not _is_dead \
+			and GameManager and not GameManager.is_armed(2):
+		_try_body_hop(hop_num)
+		if _is_dead or is_idle_clone:
+			return
+
+	# ── Idle clone: gravity only, idle pose (AI clones use the movement pipeline) ─
+	if is_idle_clone and not is_ai:
 		velocity.y = maxf(velocity.y - gravity * delta, -40.0) if not on_floor else 0.0
 		velocity.x = 0.0
 		velocity.z = 0.0
@@ -505,7 +648,7 @@ func _physics_process_prof(delta: float) -> void:
 	elif _coyote_timer > 0.0:
 		_coyote_timer -= delta
 
-	if Input.is_action_just_pressed(_act_jump):
+	if bool(ai_inp.get("jump", false)):
 		_jump_buffer = JUMP_BUFFER
 	elif _jump_buffer > 0.0:
 		_jump_buffer -= delta
@@ -527,56 +670,30 @@ func _physics_process_prof(delta: float) -> void:
 		_rig().scale = _rig().scale.lerp(_size_vec(), 12.0 * delta)
 	_on_floor_last = on_floor
 
-	# ── Input ─────────────────────────────────────────────────────────────────
-	var is_running   := _get_run_input()
-	if is_ai:
-		is_running = bool(ai_inp.get("boost", false))
-	var is_crouching := _get_crouch_input()
-	_is_prone = Input.is_physical_key_pressed(KEY_BRACKETRIGHT) if _input_pid == 1 else Input.is_physical_key_pressed(KEY_KP_PERIOD)
+	# ── Input (virtual: local human / AI / NetBus remote) ───────────────────────
+	var is_running := bool(ai_inp.get("boost", false)) or bool(ai_inp.get("run", false))
+	var is_crouching := bool(ai_inp.get("crouch", false))
+	_is_prone = bool(ai_inp.get("prone", false))
 
-	# Weapon switching (P1 hunter)
-	# ── Iron Man AEGIS attack kit (P1, armed in 3D) ───────────────────────────
+	# ── Iron Man AEGIS attack kit (armed in 3D) ───────────────────────────
 	if is_hunter and GameManager and GameManager.is_armed(player_id) and not _has_won \
 			and GameManager.is_3d_mode \
 			and not _is_dead and not _is_prone and _weapon and is_instance_valid(_weapon):
-		if is_ai:
-			# The AI fighter drives the same controls the human uses (held LMB /
-			# RMB / flame + one-shot special press), so the full arsenal works.
-			var ai_press: String = String(ai_inp.get("press", ""))
-			_weapon.call("set_controls",
-				bool(ai_inp.get("lmb", false)),
-				bool(ai_inp.get("rmb", false)),
-				bool(ai_inp.get("flame", false)), ai_press)
-			if ai_press != "":
-				ai_oneshot = true
-		else:
-			var press := ""
-			# P2 holds KP_ADD to pick a body-hop number: the number row is then Blue's, never a P1 trigger.
-			var hop_mod: bool = Input.is_physical_key_pressed(KEY_KP_ADD)
-			for pair in [[KEY_1, "chest"], [KEY_2, "salvo"], [KEY_4, "sweep"],
-					[KEY_Q, "shock"], [KEY_X, "fracture"], [KEY_E, "slam"], [KEY_T, "bomb"]]:
-				var kc: int = int(pair[0])
-				var down: bool = Input.is_physical_key_pressed(kc) and not hop_mod
-				if down and not bool(_atk_prev.get(kc, false)):
-					press = String(pair[1])
-				_atk_prev[kc] = down
-			if not bool(_weapon.get("manual_controls")):
-				_weapon.call("set_controls",
-					Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT),
-					Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT),
-					Input.is_physical_key_pressed(KEY_3), press)
+		var ai_press: String = String(ai_inp.get("press", ""))
+		_weapon.call("set_controls",
+			bool(ai_inp.get("lmb", false)),
+			bool(ai_inp.get("rmb", false)),
+			bool(ai_inp.get("flame", false)), ai_press)
+		if ai_press != "" and ai_controller != null:
+			ai_oneshot = true
 	else:
 		if _weapon and is_instance_valid(_weapon) and _weapon.has_method("clear_controls"):
 			_weapon.call("clear_controls")
 
 	# Melee
-	var melee_pressed := Input.is_physical_key_pressed(KEY_J) if _input_pid == 1 else (
-		Input.is_action_just_pressed(_act_fire) or
-		Input.is_physical_key_pressed(KEY_KP_3))
-	if is_ai:
-		melee_pressed = bool(ai_inp.get("melee", false))
-		if melee_pressed:
-			ai_oneshot = true
+	var melee_pressed := bool(ai_inp.get("melee", false))
+	if melee_pressed:
+		ai_oneshot = true
 	if melee_pressed and _melee_t <= 0.0 and on_floor and not _is_dead and not _has_won:
 		_melee_t = 0.4
 		if _ant and is_instance_valid(_ant) and GameManager and GameManager.is_3d_mode \
@@ -600,125 +717,51 @@ func _physics_process_prof(delta: float) -> void:
 			top_speed *= 0.30
 			_boosting = false
 
-	# ── Camera-relative movement ──────────────────────────────────────────────
-	var input_dir := Input.get_vector(_act_left, _act_right, _act_up, _act_down)
-	var ai_fire := false
-	var ai_yaw := 0.0
-	if is_ai:
-		input_dir = ai_inp.get("move", Vector2.ZERO)
-		ai_fire = bool(ai_inp.get("fire", false))
-		ai_yaw = float(ai_inp.get("cam_yaw", 0.0))
-		if int(ai_inp.get("weapon", -1)) >= 0 and _weapon and is_instance_valid(_weapon):
-			_weapon.call("set_weapon", int(ai_inp["weapon"]))
-		if ai_inp.get("jump", false) and on_floor:
-			velocity.y = jump_velocity * _size_jump_mult()
-		if ai_oneshot:
+	# ── Virtual movement / aiming (world space) ─────────────────────────────────
+	var input_dir: Vector2 = ai_inp.get("move", Vector2.ZERO)
+	var ai_fire := bool(ai_inp.get("fire", false)) or bool(ai_inp.get("lmb", false)) or bool(ai_inp.get("rmb", false))
+	var ai_yaw := float(ai_inp.get("cam_yaw", 0.0))
+	if int(ai_inp.get("weapon", -1)) >= 0 and _weapon and is_instance_valid(_weapon):
+		_weapon.call("set_weapon", int(ai_inp["weapon"]))
+	if ai_oneshot and ai_controller != null:
+		ai_controller.call("ack_oneshot_3d")
+		ai_oneshot = false
+	var clone_pos = null if is_idle_clone else ai_inp.get("implant_clone", null)
+	var glue_pos = ai_inp.get("glue_wall", null)
+	if clone_pos != null or hop_num > 0 or glue_pos != null:
+		if ai_controller != null and ai_controller.has_method("ack_oneshot_3d"):
 			ai_controller.call("ack_oneshot_3d")
-			ai_oneshot = false
-		var clone_pos = ai_inp.get("implant_clone", null)
-		var hop_num := int(ai_inp.get("body_hop", 0))
-		var glue_pos = ai_inp.get("glue_wall", null)
-		if clone_pos != null or hop_num > 0 or glue_pos != null:
-			ai_controller.call("ack_oneshot_3d")
-		if clone_pos != null:
-			_implant_clone(clone_pos)
-			if glue_pos != null:
-				plant_glue_wall_at(glue_pos)
-		if hop_num > 0:
-			_try_body_hop(hop_num)
-			if _is_dead or is_idle_clone:
-				# The hop succeeded and this body is now a vacated shell —
-				# set_physics_process(false) only takes effect next frame.
-				return
+	if clone_pos != null:
+		_implant_clone(clone_pos)
+	if glue_pos != null:
+		plant_glue_wall_at(glue_pos)
+	# hop_num was handled above before the idle-clone early return.
 
 	var target_vel := Vector3.ZERO
-	var cam := get_viewport().get_camera_3d()
-
 	if not _has_won and is_ai:
-		# The AI plans in world space. Routing its move vector through the local
-		# viewport camera would rotate its path by wherever the human is looking.
+		# Virtual inputs are in world space (AI plans directly; local humans are
+		# converted from camera-relative in _gather_local_input()).
 		if input_dir != Vector2.ZERO:
 			var mv3 := Vector3(input_dir.x, 0.0, input_dir.y)
-			if is_ai:
-				# AI steering is analog: the vector length scales the speed (patrol
-				# pace / strafe / orbit easing), unlike the human's digital keys.
-				target_vel = mv3.limit_length(1.0) * top_speed
-			else:
-				target_vel = mv3.normalized() * top_speed
-
+			target_vel = mv3.limit_length(1.0) * top_speed
 		var shoot_t_ai: float = float(_weapon.get("shoot_t")) if (_weapon and is_instance_valid(_weapon)) else 0.0
 		if ai_fire or shoot_t_ai > 0.0:
-			# AIController emits atan2(x, z); the rig faces atan2(-x, -z).
 			_visual_yaw = lerp_angle(_visual_yaw, ai_yaw + PI, 35.0 * delta)
 			if _rig(): _rig().rotation.y = _visual_yaw
 		elif input_dir != Vector2.ZERO:
 			var ty_ai := atan2(-target_vel.x, -target_vel.z)
 			_visual_yaw = lerp_angle(_visual_yaw, ty_ai, turn_speed * delta)
 			if _rig(): _rig().rotation.y = lerp_angle(_rig().rotation.y, _visual_yaw, 18.0 * delta)
-	elif not _has_won and cam:
-		var cf: Vector3
-		var cr: Vector3
-		var follow_cam: bool = cam.has_method("is_auto_following") and bool(cam.call("is_auto_following"))
-		if follow_cam and input_dir != Vector2.ZERO:
-			# The camera is chasing Blue's facing (numpad control): steer from a basis
-			# latched when the numpad direction changed, so a held key keeps a straight
-			# line while the camera swings in behind it.
-			var ser: int = int(cam.get("manual_yaw_serial")) if cam.get("manual_yaw_serial") != null else 0
-			var ndir: Vector2 = input_dir.normalized()
-			if not _cam_ref_on or _cam_ref_serial != ser or _cam_ref_dir.dot(ndir) < 0.995:
-				var cf0: Vector3 = -cam.global_transform.basis.z
-				cf0.y = 0.0
-				if cf0.length_squared() < 0.001: cf0 = Vector3(0.0, 0.0, -1.0)
-				cf0 = cf0.normalized()
-				_cam_ref_yaw = atan2(-cf0.x, -cf0.z)
-				_cam_ref_dir = ndir
-				_cam_ref_serial = ser
-				_cam_ref_on = true
-			cf = Vector3(-sin(_cam_ref_yaw), 0.0, -cos(_cam_ref_yaw))
-			cr = Vector3(cos(_cam_ref_yaw), 0.0, -sin(_cam_ref_yaw))
-		else:
-			_cam_ref_on = false
-			cf = -cam.global_transform.basis.z
-			cr =  cam.global_transform.basis.x
-			cf.y = 0.0
-			if cf.length_squared() < 0.001: cf = cam.global_transform.basis.y; cf.y = 0.0
-			cf = cf.normalized()
-			cr.y = 0.0; cr = cr.normalized()
-
-		var is_aiming := (GameManager and GameManager.is_armed(player_id) and (
-			Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or
-			Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT))) or ai_fire
-
-		if input_dir != Vector2.ZERO:
-			target_vel = (cr * input_dir.x + cf * -input_dir.y).normalized() * top_speed
-
-		var shoot_t: float = float(_weapon.get("shoot_t")) if (_weapon and is_instance_valid(_weapon)) else 0.0
-		if is_aiming or shoot_t > 0.0:
-			var ty := atan2(-cf.x, -cf.z)
-			_visual_yaw = lerp_angle(_visual_yaw, ty, 35.0 * delta)
-			if _rig(): _rig().rotation.y = _visual_yaw
-		elif input_dir != Vector2.ZERO:
-			var ty := atan2(-target_vel.x, -target_vel.z)
-			_visual_yaw = lerp_angle(_visual_yaw, ty, turn_speed * delta)
-			if _rig(): _rig().rotation.y = lerp_angle(_rig().rotation.y, _visual_yaw, 18.0 * delta)
 
 	# ── Acceleration ──────────────────────────────────────────────────────────
+	var rise_in := clampf(float(ai_inp.get("rise", 0.0)) - float(ai_inp.get("sink", 0.0)), -1.0, 1.0)
 	if _flying:
-		# Iron Man repulsor flight: crisp air control, light drag, Space = lift / climb, C or Left Ctrl = descend / land.
 		var f_accel: float = FLY_ACCEL if target_vel.length_squared() > 0.01 else FLY_DRAG
 		velocity.x = move_toward(velocity.x, target_vel.x, f_accel * delta)
 		velocity.z = move_toward(velocity.z, target_vel.z, f_accel * delta)
-		var vy_target: float = 0.0
-		if is_ai:
-			# AI fighter vertical intent (-1 sink … +1 rise) from the orbit altitude.
-			var rise_in: float = clampf(float(ai_inp.get("rise", 0.0)), -1.0, 1.0)
-			vy_target = rise_in * (FLY_RISE if rise_in > 0.0 else FLY_SINK)
-		else:
-			if Input.is_physical_key_pressed(KEY_SPACE): vy_target = FLY_RISE
-			if Input.is_physical_key_pressed(KEY_C) or Input.is_physical_key_pressed(KEY_CTRL): vy_target = -FLY_SINK
+		var vy_target: float = rise_in * (FLY_RISE if rise_in > 0.0 else FLY_SINK)
 		velocity.y = move_toward(velocity.y, vy_target, FLY_VERT_ACCEL * delta)
 		if _weapon and is_instance_valid(_weapon) and bool(_weapon.get("slam_diving")):
-			# AEGIS dive slam: vel.y = -62 until touchdown.
 			velocity.y = -62.0
 	else:
 		var accel := ACCEL_GROUND if on_floor else ACCEL_AIR
@@ -741,27 +784,21 @@ func _physics_process_prof(delta: float) -> void:
 				velocity.x += push_dir.x * 6.0
 				velocity.z += push_dir.y * 6.0
 
-	# ── AEGIS air maneuvers (P1 / Iron Man, human): V flip · A/D+V corkscrew · U loop · Z reversal · B dash · Alt drift ──
-	if _is_iron_man and not is_ai and not _is_dead and not _has_won:
+	# ── AEGIS air maneuvers (P1 / Iron Man, LOCAL human visuals only) ──
+	if _is_iron_man and is_local and ai_controller == null and not _is_dead and not _has_won:
 		_aero_update(delta, target_vel, on_floor)
-
-	# ── Firing ────────────────────────────────────────────────────────────────
-	# Human triggers are consumed inside WeaponFactory.tick() via set_controls().
-	# The AI fighter uses the same controls (set above), so no extra trigger here.
 
 	# ── Locomotion + animation ────────────────────────────────────────────────
 	var moving  := input_dir != Vector2.ZERO and not _flying
 	var rig_yaw := (_rig().rotation.y if _rig() else 0.0)
 	if _walk: _walk.call("advance", delta, moving, is_running and not _flying)
 
-	# 1) Build base target-pose dict
 	var tp = {}
 	if _anim:
 		tp = _anim.call("compute", delta, moving, is_running,
 			is_crouching, _is_prone, _is_dead, _has_won, _melee_t, _visual_yaw, rig_yaw)
 		if not tp is Dictionary: tp = {}
 
-	# 2) Each layer adds its contribution to tp (no joint writes yet)
 	if _spine:     _spine.call("contribute", tp, delta, moving, is_running, is_crouching, _is_dead, _has_won)
 	if _head_ctrl: _head_ctrl.call("contribute", tp, delta, moving, _is_dead, _has_won, rig_yaw)
 
@@ -771,18 +808,12 @@ func _physics_process_prof(delta: float) -> void:
 			Vector3(sin(anim_phase) * 0.025, cos(anim_phase * 2.0) * 0.015, 0.0))
 		_secondary.call("contribute", tp, delta)
 
-	# 3) Single clamped lerp pass — the ONLY place joints are written
 	if _anim: _anim.call("apply_pose", tp, delta)
-
-	# FootIK runs after pose is applied (adjusts ankle rotation on top, bounded by its own limits)
 	if _foot_ik: _foot_ik.call("apply", delta)
-
-	# Footstep audio
 	if _audio: _audio.call("update", delta, moving, is_running)
 
 	# ── Iron Man flight aftermath: landing, rig lean, thruster FX ──────────────
-	if _flying and on_floor and velocity.y <= 0.05 and _flight_t > 0.18 \
-			and not Input.is_physical_key_pressed(KEY_SPACE):
+	if _flying and on_floor and velocity.y <= 0.05 and _flight_t > 0.18 and rise_in <= 0.0:
 		_flying = false
 		_boosting = false
 		if _rig(): _rig().scale = _size_vec() * Vector3(1.12, 0.86, 1.12)
@@ -811,8 +842,26 @@ func _physics_process_prof(delta: float) -> void:
 
 	move_and_slide()
 
-	if NetworkManager and NetworkManager.is_online and NetworkManager.is_game_started:
-		rpc("_net_sync", global_position, velocity, _visual_yaw)
+
+# ── NetBus input / authority intent handlers ──────────────────────────────────
+func _on_netbus_input(_t: String, payload: Dictionary, _sender_peer: int, envelope: Dictionary) -> void:
+	if is_local or is_idle_clone:
+		return
+	var pid := int(payload.get("pid", int(envelope.get("pid", -1))))
+	if pid != player_id:
+		return
+	if payload.get("inp", {}) is Dictionary:
+		_net_inp = payload["inp"]
+
+
+func _on_netbus_clone_plant(_t: String, payload: Dictionary, _sender_peer: int, envelope: Dictionary) -> void:
+	if is_idle_clone or not NetworkManager.is_server_authority():
+		return
+	if int(payload.get("pid", int(envelope.get("pid", -1)))) != player_id:
+		return
+	var pos = payload.get("pos", null)
+	if pos is Vector3:
+		_implant_clone_at(pos)
 
 
 func _remote_anim(delta: float) -> void:
@@ -831,14 +880,30 @@ func _remote_anim(delta: float) -> void:
 	if _anim:      _anim.call("apply_pose", tp, delta)
 
 
+## Slot remote transforms into the replicated snapshot sync (Main.gd pushes these
+## for every pid in the roster; legacy _net_sync RPC forwards here too).
+func apply_net_state(pos: Vector3, vel: Vector3, vis_yaw: float) -> void:
+	if not is_inside_tree() or is_multiplayer_authority():
+		return
+	_snap_pos = pos
+	_snap_vel = vel
+	_snap_yaw = vis_yaw
+	_snap_valid = true
+
+
+func _apply_snapshot_transform(delta: float) -> void:
+	if not _snap_valid:
+		return
+	var k := 1.0 - exp(-20.0 * delta)
+	global_position = global_position.lerp(_snap_pos, k)
+	velocity = velocity.lerp(_snap_vel, k)
+	_visual_yaw = lerp_angle(_visual_yaw, _snap_yaw, k)
+	if _rig(): _rig().rotation.y = _visual_yaw
+
+
 @rpc("any_peer", "unreliable_ordered")
 func _net_sync(pos: Vector3, vel: Vector3, vis_yaw: float) -> void:
-	if not is_inside_tree() or is_multiplayer_authority(): return
-	global_position = pos
-	velocity        = vel
-	_visual_yaw     = vis_yaw
-	if _rig(): _rig().rotation.y = vis_yaw
-
+	apply_net_state(pos, vel, vis_yaw)
 
 # ====================================================================
 # AEGIS AIR MANEUVERS (P1 / Iron Man) — ported from AEGIS aero.js + stunts.js
@@ -972,15 +1037,17 @@ func _aero_update(delta: float, dest: Vector3, on_floor: bool) -> void:
 
 
 func _get_run_input() -> bool:
-	if InputMap.has_action("p%d_run" % _input_pid):
-		return Input.is_action_pressed("p%d_run" % _input_pid)
-	return Input.is_physical_key_pressed(KEY_SHIFT) if _input_pid == 1 else Input.is_physical_key_pressed(KEY_KP_ENTER)
+	var slot := _key_slot()
+	if InputMap.has_action("p%d_run" % slot):
+		return Input.is_action_pressed("p%d_run" % slot)
+	return Input.is_physical_key_pressed(KEY_SHIFT) if slot == 1 else Input.is_physical_key_pressed(KEY_KP_ENTER)
 
 func _get_crouch_input() -> bool:
-	if InputMap.has_action("p%d_crouch" % _input_pid):
-		return Input.is_action_pressed("p%d_crouch" % _input_pid)
+	var slot := _key_slot()
+	if InputMap.has_action("p%d_crouch" % slot):
+		return Input.is_action_pressed("p%d_crouch" % slot)
 	# Physical polls: KP 2 sends KEY_DOWN (not KEY_KP_2) while NumLock is off.
-	return Input.is_physical_key_pressed(KEY_BRACKETLEFT) if _input_pid == 1 else Input.is_physical_key_pressed(KEY_KP_2)
+	return Input.is_physical_key_pressed(KEY_BRACKETLEFT) if slot == 1 else Input.is_physical_key_pressed(KEY_KP_2)
 
 
 # ====================================================================
@@ -1027,7 +1094,8 @@ func _on_game_over(winner_id: int) -> void:
 # INPUT — scroll wheel weapon swap
 # ====================================================================
 func _unhandled_input(event: InputEvent) -> void:
-	if NetworkManager and NetworkManager.is_online and not is_multiplayer_authority(): return
+	_refresh_is_local()
+	if not is_local or (NetworkManager and NetworkManager.is_online and not is_multiplayer_authority()): return
 	if _is_dead or is_idle_clone: return
 
 	if player_id != 2 or not GameManager or GameManager.is_armed(2): return
@@ -1060,7 +1128,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	q.exclude = [get_rid()]
 	var hit := get_world_3d().direct_space_state.intersect_ray(q)
 	if not hit.is_empty():
-		_implant_clone_at(hit.get("position"))
+		var hit_pos: Vector3 = hit.get("position")
+		_pending_clone_pos = hit_pos
+		if NetworkManager and NetworkManager.is_online and not NetworkManager.is_server_authority():
+			NetworkManager.send_to_authority("clone_plant", {"pid": player_id, "pos": hit_pos})
+		elif not NetworkManager.is_online or NetworkManager.is_server_authority():
+			_implant_clone_at(hit_pos)
 
 
 
@@ -1114,7 +1187,28 @@ func _implant_clone(pos: Vector3) -> void:
 	clone.add_child(cs)
 	clone_counter += 1
 	clone.set("clone_number", clone_counter)
+	# Every decoy gets its own defensive AI brain (reuses AIController's nav/LOS
+	# helpers but never plants clones, body-hops or attacks).
+	var enemy_3d = null
+	for p in get_tree().get_nodes_in_group("p1_body_3d"):
+		if is_instance_valid(p):
+			enemy_3d = p
+			break
+	var diff: int = int(GameManager.ai_difficulty) if is_instance_valid(GameManager) else 2
+	var main_ai = ai_controller if not is_idle_clone else null
+	if main_ai != null and is_instance_valid(main_ai) and main_ai.get("ai_difficulty") != null:
+		diff = int(main_ai.get("ai_difficulty"))
+	var ctrl_script := load("res://Scripts/CloneAIController.gd") as GDScript
+	var clone_ai: Node = null
+	if ctrl_script:
+		clone_ai = Node.new()
+		clone_ai.name = "CloneAI"
+		clone_ai.set_script(ctrl_script)
+		clone.set("ai_controller", clone_ai)
 	get_parent().add_child(clone)
+	if clone_ai != null and clone.is_inside_tree():
+		clone.add_child(clone_ai)
+		clone_ai.call("setup_clone", clone, enemy_3d, diff)
 	active_clones.append(clone)
 	print("[CLONE] implant num=%d pos=%s ai=%s" % [clone_counter, str(pos), str(ai_controller != null)])
 
@@ -1124,11 +1218,39 @@ func apply_glue(t: float) -> void:
 	glue_t = maxf(glue_t, t)
 
 
-## Plant a Glue Wall at a world position (clamped to the arena, base on the floor).
+## Request a Glue Wall. Clients send an aim intent (origin/yaw/pitch/pos + ts)
+## to the authority, which validates range/ground/obstruction/cooldown/3-wall cap
+## and broadcasts the resulting wall. Hold-preview, grenade arc and cancel stay local.
 func plant_glue_wall_at(pos: Vector3, yaw: float = NAN) -> void:
 	if _glue_cd > 0.0 or _is_dead or _has_won:
 		return
-	# Free Fire rule: max 3 walls alive - planting a 4th shatters the OLDEST one.
+	if NetworkManager and NetworkManager.is_online and not NetworkManager.is_server_authority():
+		var cb := _glue_cam_basis()
+		var wy: float = yaw if not is_nan(yaw) else float(cb["yaw"])
+		if is_nan(yaw):
+			var dd: Vector3 = pos - global_position
+			dd.y = 0.0
+			if dd.length_squared() > 0.01:
+				wy = atan2(dd.x, dd.z)
+		var pitch: float = float(cb["pitch"])
+		if absf(pitch) > 1.4:
+			var d2 := Vector2(pos.x - global_position.x, pos.z - global_position.z).length()
+			pitch = clampf((d2 - GLUE_MIN_DIST) / (GLUE_MAX_DIST - GLUE_MIN_DIST) * 1.35 - 0.95, -0.95, 0.45)
+		NetworkManager.send_to_authority("gloo_req", {
+			"pid": player_id, "origin": global_position, "yaw": wy,
+			"pitch": clampf(pitch, -0.95, 0.45), "pos": pos,
+			"ts": Time.get_ticks_msec(),
+		})
+		_glue_cd = GLUE_COOLDOWN
+		return
+	_glue_cd = GLUE_COOLDOWN
+	var main: Node = get_parent()
+	while main != null:
+		if main.has_method("_authority_spawn_gloo"):
+			main.call("_authority_spawn_gloo", player_id, pos, yaw if not is_nan(yaw) else float(_glue_cam_basis()["yaw"]), true, NetworkManager != null and NetworkManager.is_online)
+			return
+		main = main.get_parent()
+	# Standalone fallback (no Main in tree): local spawn, 3-wall cap.
 	var alive: Array = []
 	for g in get_tree().get_nodes_in_group("glue_walls_3d"):
 		if is_instance_valid(g) and g.get("_ending") != true:
@@ -1143,21 +1265,12 @@ func plant_glue_wall_at(pos: Vector3, yaw: float = NAN) -> void:
 	var gp := Vector3(clampf(pos.x, -11.0, 11.0), 0.0, clampf(pos.z, -11.0, 11.0))
 	var w: Node3D = _GlueScript.new()
 	w.name = "GlueWall"
-	get_parent().add_child(w)
+	w.set("wall_id", 0)
 	w.set("owner_id", player_id)
+	w.set("owner_pid", player_id)
+	get_parent().add_child(w)
 	w.global_position = gp
-	if not is_nan(yaw):
-		w.rotation.y = yaw
-	else:
-		var dir: Vector3 = gp - global_position
-		dir.y = 0.0
-		if dir.length_squared() < 0.04:
-			dir = -global_transform.basis.z
-			dir.y = 0.0
-		if dir.length_squared() < 0.001:
-			dir = Vector3.FORWARD
-		w.rotation.y = atan2(dir.x, dir.z)
-	_glue_cd = GLUE_COOLDOWN
+	w.rotation.y = yaw if not is_nan(yaw) else 0.0
 
 
 ## Human Blue (F5): Free Fire-style Gloo Wall - the wall pops up GLUE_PLACE_DIST in
@@ -1186,7 +1299,16 @@ func _plant_glue_wall_at_cursor() -> void:
 	plant_glue_wall_at(global_position + dir * dist)
 
 
+func retire_clone_ai() -> void:
+	var cai = get("ai_controller")
+	if cai != null and is_instance_valid(cai) and cai.has_method("retire"):
+		cai.call("retire")
+		if get("ai_controller") == cai:
+			set("ai_controller", null)
+
+
 func _exit_tree() -> void:
+	retire_clone_ai()
 	_cancel_glue_preview()
 	if _glue_preview != null and is_instance_valid(_glue_preview):
 		_glue_preview.queue_free()
@@ -1431,6 +1553,7 @@ func _throw_glue_grenade(pos: Vector3, yaw: float) -> void:
 func _dispel_clone() -> void:
 	if not is_idle_clone or _is_dead:
 		return
+	retire_clone_ai()
 	_is_dead = true
 	print("[CLONE] dispel num=%d hp=%.0f" % [clone_number, GameManager.get_health(2)])
 	active_clones.erase(self)
@@ -1465,6 +1588,9 @@ func _try_body_hop(cnum: int) -> void:
 	for child in target_clone.get_children():
 		if child is Label3D: child.queue_free()
 	active_clones.erase(target_clone)
+	# The hopped-into clone is now real Blue: retire its decoy brain before
+	# the real Blue's AI controller (if any) takes over.
+	target_clone.call("retire_clone_ai")
 	# The hopped-into shell was built as an idle clone (no shield / Ant-Man kits):
 	# give it both, and return the abandoned shell to normal size.
 	target_clone.call("_ensure_p2_kits")

@@ -313,6 +313,8 @@ func _alive_and_armed_3d() -> bool:
 
 
 func clear_all() -> void:
+	if not _built:
+		_build_visuals()
 	for r in _rockets:
 		var n = r.get("node")
 		if n and is_instance_valid(n):
@@ -328,13 +330,13 @@ func clear_all() -> void:
 	_jet_on = false
 	_jet_t = 0.0
 	slam_diving = false
-	_beam_mi.visible = false
+	if _beam_mi: _beam_mi.visible = false
 	for mi in _sweep_mis:
-		mi.visible = false
+		if mi: mi.visible = false
 	for mi in _jet_mis:
-		mi.visible = false
-	_core_mi.visible = false
-	_charge_mi.visible = false
+		if mi: mi.visible = false
+	if _core_mi: _core_mi.visible = false
+	if _charge_mi: _charge_mi.visible = false
 	for k in _cd.keys():
 		_cd[k] = 0.0
 	_pulse_cd = 0.0
@@ -400,12 +402,25 @@ func try_fire() -> void:
 
 
 # ── Geometry helpers ─────────────────────────────────────────────────────────
-func _target_group() -> String:
-	return "p2_body_3d" if _player_id == 1 else "p1_body_3d"
+## Roster-driven targeting: opposite-parity team, any PID in the roster.
+func _is_enemy_node(col) -> bool:
+	if col == null or not (col is Node):
+		return false
+	var n := col as Node
+	if n == _player or n.get("is_idle_clone") == true or n.get("_is_dead") == true:
+		return false
+	var pid = n.get("player_id")
+	if pid == null:
+		return false
+	var tid := int(pid)
+	return tid > 0 and tid != _self_pid() and (tid % 2) != (_self_pid() % 2)
 
 
-func _target_id() -> int:
-	return 2 if _player_id == 1 else 1
+func _target_pid_of(col) -> int:
+	if col == null or not (col is Node):
+		return 0
+	var pid = (col as Node).get("player_id")
+	return int(pid) if pid != null else 0
 
 
 func _palm(side: int) -> Vector3:
@@ -518,12 +533,13 @@ func _damage_walls_near_segment(a: Vector3, b: Vector3, radius: float, dmg: floa
 	for w in _player.get_tree().get_nodes_in_group("glue_walls_3d"):
 		if not is_instance_valid(w) or w.get("_ending") == true:
 			continue
-		if int(w.get("owner_id")) == _self_pid():
+		if int(w.get("owner_pid")) == _self_pid():
 			continue
 		var c: Vector3 = (w as Node3D).global_position + Vector3(0.0, 1.2, 0.0)
 		var cp: Vector3 = Geometry3D.get_closest_point_to_segment(c, a, b)
 		if cp.distance_to(c) <= radius + 1.4:
-			w.call("damage_wall", dmg * WALL_DMG_SCALE * 0.6)
+			GameManager.combat_hit(_self_pid(), 0, 0.0, "wall", _player.global_position,
+					int(w.get("wall_id")), dmg * WALL_DMG_SCALE * 0.6)
 
 
 func _ray(from: Vector3, to: Vector3) -> Dictionary:
@@ -540,9 +556,15 @@ func _enemies() -> Array:
 	var out: Array = []
 	if _player == null or not _player.is_inside_tree():
 		return out
-	for n in _player.get_tree().get_nodes_in_group(_target_group()):
-		if is_instance_valid(n) and n != _player and n.get("is_idle_clone") != true and n.get("_is_dead") != true:
-			out.append(n)
+	var seen: Dictionary = {}
+	for entry in NetworkManager.get_roster():
+		var pid := int(entry.get("pid", 0))
+		if pid <= 0 or (pid % 2) == (_self_pid() % 2):
+			continue
+		for n in _player.get_tree().get_nodes_in_group("p%d_body_3d" % pid):
+			if is_instance_valid(n) and not seen.has(n) and _is_enemy_node(n):
+				seen[n] = true
+				out.append(n)
 	return out
 
 
@@ -550,24 +572,25 @@ func _try_damage(hit: Dictionary, dmg: float, kind: String) -> bool:
 	if hit.is_empty() or dmg <= 0.0:
 		return false
 	var col = hit.get("collider")
-	if col != null and col is Node and (col as Node).is_in_group(_target_group()):
-		# Blue's idle clones are decoys: a hit pops the double, never Blue's HP.
-		if (col as Node).get("is_idle_clone") == true:
-			if (col as Node).has_method("_dispel_clone"):
-				(col as Node).call("_dispel_clone")
-			spawn_spark(hit.get("position", Vector3.ZERO), hit.get("normal", Vector3.UP))
-			return false
+	if col != null and col is Node and (col as Node).get("is_idle_clone") == true:
+		# Blue's idle clones are decoys: a hit pops the double, never its owner's HP.
+		if (col as Node).has_method("_dispel_clone"):
+			(col as Node).call("_dispel_clone")
+		spawn_spark(hit.get("position", Vector3.ZERO), hit.get("normal", Vector3.UP))
+		return false
+	if _is_enemy_node(col):
 		if GameManager:
 			var hp: Vector3 = hit.get("position", Vector3.ZERO)
-			GameManager.apply_damage(_target_id(), dmg, _player.global_position, kind)
+			GameManager.combat_hit(_self_pid(), _target_pid_of(col), dmg, kind, _player.global_position)
 			spawn_blood(hp, hit.get("normal", Vector3.UP))
 		return true
 	# Glue Wall cover: the shot chips the wall's durability instead of passing through
 	# (the owner's own wall only blocks - Free Fire: your wall blocks your shots too).
 	var gw := _glue_wall_of(col)
 	if gw != null:
-		if int(gw.get("owner_id")) != _self_pid():
-			gw.call("damage_wall", dmg * WALL_DMG_SCALE)
+		if int(gw.get("owner_pid")) != _self_pid():
+			GameManager.combat_hit(_self_pid(), 0, 0.0, kind, _player.global_position,
+					int(gw.get("wall_id")), dmg * WALL_DMG_SCALE)
 		spawn_spark(hit.get("position", Vector3.ZERO), hit.get("normal", Vector3.UP))
 		return true
 	return false
@@ -603,7 +626,7 @@ func _ray_proximity_damage(a: Vector3, b: Vector3, radius: float, dmg: float, ki
 			best = fp
 		if dist <= radius:
 			if GameManager:
-				GameManager.apply_damage(_target_id(), dmg, _player.global_position, kind)
+				GameManager.combat_hit(_self_pid(), _target_pid_of(e), dmg, kind, _player.global_position)
 				spawn_blood(best, Vector3.UP)
 			return true
 	return false
@@ -620,7 +643,7 @@ func _proximity_sphere(center: Vector3, radius: float, dmg: float, kind: String)
 		var feet: Vector3 = base + Vector3(0.0, 0.3, 0.0)
 		if chest.distance_to(center) <= radius or feet.distance_to(center) <= radius:
 			if GameManager:
-				GameManager.apply_damage(_target_id(), dmg, _player.global_position, kind)
+				GameManager.combat_hit(_self_pid(), _target_pid_of(e), dmg, kind, _player.global_position)
 				spawn_blood(chest, (chest - center).normalized() if chest.distance_to(center) > 0.05 else Vector3.UP)
 			return true
 	return false
@@ -952,7 +975,7 @@ func _launch_rocket(i: int) -> void:
 	var ahit = a.get("hit", {})
 	if ahit is Dictionary and not (ahit as Dictionary).is_empty():
 		var acol = (ahit as Dictionary).get("collider")
-		if acol != null and acol is Node and (acol as Node).is_in_group(_target_group()):
+		if _is_enemy_node(acol):
 			aimed_enemy = true
 	if not aimed_enemy:
 		# AEGIS: only fan the rockets out when the reticle is not on an enemy.
@@ -1240,7 +1263,7 @@ func _melee_strike() -> void:
 			to.y = 0.0
 			if to.length() <= reach + 0.55 and to.normalized().dot(dir) > 0.4:
 				if GameManager:
-					GameManager.apply_damage(_target_id(), float(MELEE_DMG[idx]), _player.global_position, "melee")
+					GameManager.combat_hit(_self_pid(), _target_pid_of(e), float(MELEE_DMG[idx]), "melee", _player.global_position)
 					spawn_blood(ec, -dir)
 				landed = true
 				if idx == 3 and e is CharacterBody3D:
@@ -1272,7 +1295,7 @@ func _tick_ram() -> void:
 			_ram_cd = RAM_CD
 			var at: Vector3 = n3.global_position + Vector3(0.0, 1.0, 0.0)
 			if GameManager:
-				GameManager.apply_damage(_target_id(), DMG_RAM, _player.global_position, "ram")
+				GameManager.combat_hit(_self_pid(), _target_pid_of(e), DMG_RAM, "ram", _player.global_position)
 				spawn_blood(at, -d.normalized())
 				_notify("RAM")
 			_hit_flash(at, CORE_COL, 2.4)

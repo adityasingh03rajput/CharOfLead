@@ -105,14 +105,14 @@ func _process(delta: float) -> void:
 
 	if Input.is_physical_key_pressed(KEY_SEMICOLON):
 		if NetworkManager and NetworkManager.is_online:
-			var local_pid := NetworkManager.local_pid
-			if is_3d and local_pid == 1:
+			var local_pid := NetworkManager.local_pid()
+			if is_3d and (local_pid % 2) == 1:
 				explode()
-			elif not is_3d and local_pid == 2:
+			elif not is_3d and (local_pid % 2) == 0:
 				explode()
 		else:
 			if is_3d:
-				if owner_id == 1:
+				if (owner_id % 2) == 1:
 					explode()
 			else:
 				explode()
@@ -122,11 +122,16 @@ func _process(delta: float) -> void:
 	if is_3d and GameManager and GameManager.ai_mode and owner_id == GameManager.ai_plays_as:
 		_ai_arm_t += delta
 		if _ai_arm_t >= 0.85:
-			var eg: String = "p2_body_3d" if owner_id == 1 else "p1_body_3d"
 			var near: bool = false
-			for n in get_tree().get_nodes_in_group(eg):
-				if n is Node3D and global_position.distance_to((n as Node3D).global_position) <= 5.2:
-					near = true
+			for pid in NetworkManager.get_roster():
+				var tid := int(pid.get("pid", 0))
+				if tid <= 0 or tid == owner_id or (tid % 2) == (owner_id % 2):
+					continue
+				for n in get_tree().get_nodes_in_group("p%d_body_3d" % tid):
+					if n is Node3D and global_position.distance_to((n as Node3D).global_position) <= 5.2:
+						near = true
+						break
+				if near:
 					break
 			if near or _ai_arm_t >= 3.0:
 				explode()
@@ -143,18 +148,25 @@ func explode() -> void:
 	if _exploded:
 		return
 	_exploded = true
+	if NetworkManager and NetworkManager.is_online and not NetworkManager.is_server_authority():
+		NetworkManager.send_to_authority("bomb_explode", {"pid": owner_id, "pos": global_position})
+		_do_explode(false)
+		return
 	if NetworkManager and NetworkManager.is_online:
 		rpc("_rpc_net_explode")
-	_do_explode()
+	_do_explode(true)
 
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_net_explode() -> void:
+	if NetworkManager and NetworkManager.is_server_authority():
+		return
 	if not _exploded:
 		_exploded = true
-		_do_explode()
+		_do_explode(false)
 
-func _do_explode() -> void:
+func _do_explode(compute_damage: bool = true) -> void:
 	remove_from_group("sticky_bombs_3d")
+	var auth_damage: bool = compute_damage and (NetworkManager == null or not NetworkManager.is_online or NetworkManager.is_server_authority())
 
 	var gm = get_node_or_null("/root/GameManager")
 
@@ -164,43 +176,47 @@ func _do_explode() -> void:
 	ss.radius = 6.0
 	q.shape = ss
 	q.transform = global_transform
-	for h in space.intersect_shape(q):
-		var col = h.get("collider")
-		if col:
-			var tid := 0
-			if col.get("is_idle_clone") == true:
-				continue
-			if col.is_in_group("p1_body_3d"): tid = 1
-			elif col.is_in_group("p2_body_3d"): tid = 2
-			if tid > 0:
-				# AI-thrown C4 never hurts its own thrower: the AI can't judge the
-				# arm time to back off the way the human can.
-				if GameManager and GameManager.is_3d_mode and GameManager.ai_mode \
-						and owner_id == GameManager.ai_plays_as and tid == owner_id:
+	if auth_damage:
+		for h in space.intersect_shape(q):
+			var col = h.get("collider")
+			if col:
+				if col.get("is_idle_clone") == true:
 					continue
-				var dist := global_position.distance_to(col.global_position)
-				if gm:
-					gm.apply_damage(tid, lerpf(75.0, 25.0, clampf(dist / 6.0, 0.0, 1.0)), global_position, "bomb")
+				var pidv = col.get("player_id")
+				var tid := int(pidv) if pidv != null else 0
+				if tid > 0 and tid != owner_id:
+					var dist := global_position.distance_to(col.global_position)
+					if gm:
+						gm.apply_damage(tid, lerpf(75.0, 25.0, clampf(dist / 6.0, 0.0, 1.0)), owner_id, "bomb", global_position)
 
 	# Grenade blast blows Glue Walls apart (Free Fire: frags damage Gloo Walls).
-	for gw in get_tree().get_nodes_in_group("glue_walls_3d"):
-		if is_instance_valid(gw) and gw.has_method("damage_wall"):
-			var wd: float = global_position.distance_to((gw as Node3D).global_position + Vector3(0.0, 1.2, 0.0))
-			if wd <= 6.5:
-				gw.call("damage_wall", lerpf(150.0, 50.0, clampf(wd / 6.5, 0.0, 1.0)))
+	if auth_damage:
+		for gw in get_tree().get_nodes_in_group("glue_walls_3d"):
+			if is_instance_valid(gw) and gw.has_method("damage_wall"):
+				var wd: float = global_position.distance_to((gw as Node3D).global_position + Vector3(0.0, 1.2, 0.0))
+				if wd <= 6.5:
+					var widv = gw.get("wall_id")
+					gm.combat_hit(owner_id, 0, 0.0, "bomb", global_position,
+							int(widv) if widv != null else 0,
+							lerpf(150.0, 50.0, clampf(wd / 6.5, 0.0, 1.0)))
 	var bx := clampf(global_position.x * 32.0, -420.0, 420.0)
 	var by := clampf(global_position.z * 32.0, -300.0, 300.0)
 	var b2d := Vector2(bx, by)
-	
-	for grp in ["p1_body_2d", "p2_body_2d"]:
-		for node in get_tree().get_nodes_in_group(grp):
-			var d := b2d.distance_to((node as Node2D).global_position)
-			if d < 192.0:
-				var tid2 := 1 if grp == "p1_body_2d" else 2
-				if gm:
-					gm.apply_damage(tid2, lerpf(75.0, 20.0, clampf(d / 192.0, 0.0, 1.0)))
-				if node.has_method("_spawn_blood_2d"):
-					node.call("_spawn_blood_2d", node.global_position, Vector2.UP)
+
+	if auth_damage:
+		for pid in NetworkManager.get_roster():
+			var tid2 := int(pid.get("pid", 0))
+			if tid2 <= 0 or tid2 == owner_id:
+				continue
+			for node in get_tree().get_nodes_in_group("p%d_body_2d" % tid2):
+				if not (node is Node2D) or node.get("is_idle_clone") == true:
+					continue
+				var d := b2d.distance_to((node as Node2D).global_position)
+				if d < 192.0:
+					if gm:
+						gm.apply_damage(tid2, lerpf(75.0, 20.0, clampf(d / 192.0, 0.0, 1.0)), owner_id, "bomb", global_position)
+					if node.has_method("_spawn_blood_2d"):
+						node.call("_spawn_blood_2d", node.global_position, Vector2.UP)
 
 	if _marker_2d and is_instance_valid(_marker_2d):
 		_marker_2d.queue_free()

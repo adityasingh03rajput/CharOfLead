@@ -23,6 +23,13 @@ const HITMARKER_DURATION := 0.18
 const RED_CUE := Color(1.0, 0.15, 0.15)
 const BLUE_CUE := Color(0.2, 0.4, 1.0)
 
+# ── N-player compact scoreboard (shown automatically when roster > 2) ──
+var _scoreboard_panel: PanelContainer
+var _scoreboard_vbox: VBoxContainer
+var _scoreboard_rows: Dictionary = {}   # pid -> Label
+var _scoreboard_pids: Array = []
+var _scoreboard_t: float = 0.0
+
 # ── Key-help overlay ──
 var _help_panel: PanelContainer
 var _help_visible: bool = false
@@ -39,10 +46,15 @@ func _ready() -> void:
 	GameManager.match_restarted.connect(_on_match_restarted)
 	GameManager.damage_dealt.connect(_on_damage_dealt)
 	GameManager.weapon_changed.connect(_on_weapon_changed)
+	GameManager.scores_changed.connect(_refresh_scoreboard)
+	GameManager.round_state_changed.connect(_refresh_scoreboard)
+	if NetworkManager and NetworkManager.has_signal("roster_changed"):
+		NetworkManager.roster_changed.connect(_refresh_scoreboard)
 
 	_on_health_changed(1, GameManager.get_health(1), GameManager.max_health)
 	_on_health_changed(2, GameManager.get_health(2), GameManager.max_health)
 	_on_mode_changed(GameManager.is_3d_mode)
+	_refresh_scoreboard()
 
 	if winner_label:
 		winner_label.visible = false
@@ -79,6 +91,12 @@ func _process_prof(delta: float) -> void:
 		if _weapon_pop_t <= 0.0:
 			weapon_popup.visible = false
 
+	if _scoreboard_panel != null and _scoreboard_panel.visible:
+		_scoreboard_t -= delta
+		if _scoreboard_t <= 0.0:
+			_scoreboard_t = 0.25
+			_refresh_scoreboard()
+
 
 func _on_weapon_changed(_player_id: int, weapon_name: String) -> void:
 	if weapon_popup:
@@ -109,6 +127,95 @@ func _on_health_changed(player_id: int, current: float, maximum: float) -> void:
 	if bar:
 		bar.max_value = maximum
 		bar.value = current
+	if _scoreboard_panel != null and _scoreboard_panel.visible:
+		_refresh_scoreboard()
+
+
+## Compact scoreboard: hidden in classic 1v1, automatic for roster > 2.
+func _build_scoreboard() -> void:
+	_scoreboard_panel = PanelContainer.new()
+	_scoreboard_panel.name = "NPlayerScoreboard"
+	_scoreboard_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_scoreboard_panel.offset_left = -232
+	_scoreboard_panel.offset_top = 12
+	_scoreboard_panel.offset_right = -12
+	_scoreboard_panel.offset_bottom = 220
+	_scoreboard_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.04, 0.06, 0.11, 0.78)
+	style.border_width_left = 1; style.border_width_right = 1
+	style.border_width_top = 1; style.border_width_bottom = 1
+	style.border_color = Color(0.25, 0.72, 0.95, 0.65)
+	style.corner_radius_top_left = 8; style.corner_radius_top_right = 8
+	style.corner_radius_bottom_left = 8; style.corner_radius_bottom_right = 8
+	_scoreboard_panel.add_theme_stylebox_override("panel", style)
+	var margin := MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 10)
+	margin.add_theme_constant_override("margin_right", 10)
+	margin.add_theme_constant_override("margin_top", 7)
+	margin.add_theme_constant_override("margin_bottom", 7)
+	_scoreboard_panel.add_child(margin)
+	_scoreboard_vbox = VBoxContainer.new()
+	_scoreboard_vbox.add_theme_constant_override("separation", 3)
+	margin.add_child(_scoreboard_vbox)
+	add_child(_scoreboard_panel)
+
+
+func _refresh_scoreboard(_arg = null) -> void:
+	var roster: Array = NetworkManager.get_roster() if NetworkManager else []
+	if roster.size() <= 2:
+		if _scoreboard_panel:
+			_scoreboard_panel.visible = false
+		return
+	if _scoreboard_panel == null:
+		_build_scoreboard()
+	_scoreboard_panel.visible = true
+	var pids: Array = []
+	for e in roster:
+		var pid := int(e.get("pid", 0))
+		if pid > 0: pids.append(pid)
+	pids.sort()
+	if pids != _scoreboard_pids:
+		_scoreboard_pids = pids
+		for c in _scoreboard_vbox.get_children():
+			c.queue_free()
+		_scoreboard_rows.clear()
+		var hdr := Label.new()
+		hdr.name = "Header"
+		hdr.add_theme_font_size_override("font_size", 12)
+		hdr.add_theme_color_override("font_color", Color(0.45, 0.9, 1.0))
+		_scoreboard_vbox.add_child(hdr)
+		for pid in pids:
+			var row := Label.new()
+			row.name = "Row_%d" % pid
+			row.add_theme_font_size_override("font_size", 12)
+			_scoreboard_vbox.add_child(row)
+			_scoreboard_rows[pid] = row
+	var alive: Array = GameManager.get_alive_pids()
+	var hdr_node = _scoreboard_vbox.get_node_or_null("Header")
+	if hdr_node is Label:
+		(hdr_node as Label).text = "MATCH  |  %d ALIVE / %d" % [alive.size(), pids.size()]
+	for pid in pids:
+		var row = _scoreboard_rows.get(pid)
+		if not (row is Label):
+			continue
+		var hp: float = GameManager.get_health(pid)
+		var sc: int = GameManager.get_score(pid)
+		var unit := "3D" if (pid % 2) == 1 else "2D"
+		var bot_tag := " [AI]" if GameManager.is_bot(pid) else ""
+		(row as Label).text = "P%d %s%s   HP %3.0f   K %d" % [pid, unit, bot_tag, hp, sc]
+		var col := Color(0.85, 0.15, 0.15) if (pid % 2) == 1 else Color(0.25, 0.6, 1.0)
+		if hp <= 0.0: col = Color(0.45, 0.45, 0.5)
+		(row as Label).add_theme_color_override("font_color", col)
+
+
+func get_scoreboard_lines() -> Array:
+	var lines: Array = []
+	for pid in _scoreboard_pids:
+		var row = _scoreboard_rows.get(pid)
+		if row is Label:
+			lines.append((row as Label).text)
+	return lines
 
 
 func _on_mode_changed(is_3d_mode: bool) -> void:

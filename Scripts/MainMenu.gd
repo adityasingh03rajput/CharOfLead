@@ -481,7 +481,7 @@ func _on_start_pressed() -> void:
 			NetworkManager.is_online = true
 			var role: int = _host_chosen_role
 			if role == 0: role = 1 if (randf() < 0.5) else 2
-			NetworkManager.local_pid = role
+			NetworkManager.set_local_pid(role)
 			if _status_lbl: _status_lbl.text = "HOSTING ROOM... WAITING FOR CLIENT TO JOIN"
 			NetworkManager.start_host()
 			play_requested.emit()

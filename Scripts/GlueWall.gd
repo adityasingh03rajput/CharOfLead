@@ -24,11 +24,15 @@ const WARN_TIME := 2.5
 const GLUE_TIME := 0.40
 
 static var _ice_tex: ImageTexture = null
+static var _next_wall_id: int = 1
 
+var wall_id: int = 0          # unique authority-assigned id for NetBus sync
 var owner_id: int = 2
+var owner_pid: int = 2        # alias for owner_id (replicated field name)
 var born: int = 0            # Time.get_ticks_msec() at spawn - Player3D evicts the oldest
 var life: float = LIFETIME
 var hp: float = MAX_HP
+var crack_stage: int = 0     # alias of _crack_stage for replicated snapshots
 var body: StaticBody3D
 var _area: Area3D
 var _mat: StandardMaterial3D
@@ -134,6 +138,12 @@ func _add_crack_segment(p: Node3D, a: Vector2, b: Vector2, w: float, zs: float, 
 
 func _ready() -> void:
 	born = Time.get_ticks_msec()
+	if wall_id <= 0:
+		wall_id = _allocate_id()
+	if owner_pid == 2 and owner_id != 2:
+		owner_pid = owner_id
+	elif owner_id == 2 and owner_pid != 2:
+		owner_id = owner_pid
 	add_to_group("glue_walls_3d")
 	var tex: ImageTexture = _make_ice_texture()
 	var rng := RandomNumberGenerator.new()
@@ -302,6 +312,67 @@ func _ready() -> void:
 	scale = Vector3(0.78, 0.05, 1.0)
 	_tw = create_tween()
 	_tw.tween_property(self, "scale", Vector3.ONE, 0.20).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	if crack_stage > 0:
+		_crack_stage = -1
+		_update_cracks()
+
+
+static func _allocate_id() -> int:
+	var id: int = _next_wall_id
+	_next_wall_id += 1
+	return id
+
+
+func setup_wall(id: int, pid: int, new_hp: float, new_life: float, new_stage: int, at_pos: Vector3, at_yaw: float) -> void:
+	wall_id = id
+	if wall_id >= _next_wall_id:
+		_next_wall_id = wall_id + 1
+	owner_id = pid
+	owner_pid = pid
+	hp = maxf(new_hp, 0.0)
+	life = maxf(new_life, 0.0)
+	crack_stage = clampi(new_stage, 0, 3)
+	global_position = Vector3(at_pos.x, at_pos.y, at_pos.z)
+	rotation.y = at_yaw
+	_crack_stage = -1
+	_update_cracks()
+	if hp <= 0.0:
+		shatter()
+
+
+func serialize() -> Dictionary:
+	return {
+		"wall_id": wall_id,
+		"owner_pid": owner_pid,
+		"owner_id": owner_id,
+		"hp": hp,
+		"life": life,
+		"crack_stage": _crack_stage,
+		"pos": global_position,
+		"yaw": rotation.y,
+		"born": born,
+	}
+
+
+func apply_remote_hit(new_hp: float, new_stage: int) -> void:
+	if _ending:
+		return
+	hp = clampf(new_hp, 0.0, MAX_HP)
+	_hit_flash = 1.0
+	crack_stage = clampi(new_stage, 0, 3)
+	_crack_stage = -1
+	_update_cracks()
+	if hp <= 0.0:
+		shatter()
+
+
+static func find_by_id(wall_id: int, tree: SceneTree) -> Node:
+	if wall_id <= 0 or tree == null:
+		return null
+	for w in tree.get_nodes_in_group("glue_walls_3d"):
+		if is_instance_valid(w) and int(w.get("wall_id")) == wall_id:
+			return w
+	return null
 
 
 ## Weapon / blast damage. Returns true when this hit broke the wall.
@@ -395,6 +466,7 @@ func _update_cracks() -> void:
 	if want == _crack_stage:
 		return
 	_crack_stage = want
+	crack_stage = want
 	for i in _cracks.size():
 		(_cracks[i] as Node3D).visible = i < want * 2
 
@@ -415,5 +487,5 @@ func _physics_process(delta: float) -> void:
 		_mat.albedo_color.a = 0.45 + 0.45 * absf(sin(_t * 14.0))
 	for b in _area.get_overlapping_bodies():
 		if b != null and is_instance_valid(b) and b.has_method("apply_glue"):
-			if b.get("player_id") != owner_id:
+			if int(b.get("player_id")) != owner_pid:
 				b.call("apply_glue", GLUE_TIME)

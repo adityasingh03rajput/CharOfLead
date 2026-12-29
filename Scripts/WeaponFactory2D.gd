@@ -278,12 +278,11 @@ func _poll_human() -> void:
 	_ctrl_rmb = Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 	_ctrl_flame = Input.is_physical_key_pressed(KEY_3)
 	var p: String = ""
-	var hop_mod: bool = Input.is_physical_key_pressed(KEY_KP_ADD)
-	if Input.is_physical_key_pressed(KEY_1) and not hop_mod:
+	if Input.is_physical_key_pressed(KEY_1):
 		p = "chest"
-	elif Input.is_physical_key_pressed(KEY_2) and not hop_mod:
+	elif Input.is_physical_key_pressed(KEY_2):
 		p = "salvo"
-	elif Input.is_physical_key_pressed(KEY_4) and not hop_mod:
+	elif Input.is_physical_key_pressed(KEY_4):
 		p = "sweep"
 	elif Input.is_physical_key_pressed(KEY_Q):
 		p = "shock"
@@ -293,9 +292,9 @@ func _poll_human() -> void:
 		p = "slam"
 	elif Input.is_physical_key_pressed(KEY_T):
 		p = "bomb"
-	elif Input.is_physical_key_pressed(KEY_SEMICOLON):
+	elif Input.is_physical_key_pressed(KEY_G):
 		p = "detonate"
-	elif Input.is_physical_key_pressed(KEY_J):
+	elif Input.is_physical_key_pressed(KEY_F):
 		p = "melee"
 	if p != "":
 		_ctrl_press = p
@@ -334,12 +333,46 @@ func _tick_ai(delta: float, alive: bool) -> void:
 
 
 # ── Geometry / targeting helpers ─────────────────────────────────────────────
-func _enemy_group() -> String:
-	return "p1_body_2d" if _player_id == 2 else "p2_body_2d"
+## Opposite-parity team, any PID in the roster; nearest enemy for auto-aim.
+func _is_enemy_node2d(col) -> bool:
+	if col == null or not (col is Node2D):
+		return false
+	var n := col as Node2D
+	if n == _player or n.get("is_idle_clone") == true or n.get("_is_dead") == true:
+		return false
+	var pid = n.get("player_id")
+	if pid == null:
+		return false
+	var tid := int(pid)
+	return tid > 0 and tid != _player_id and (tid % 2) != (_player_id % 2)
 
 
-func _enemy_id() -> int:
-	return 1 if _player_id == 2 else 2
+func _enemy_pid2d(col) -> int:
+	if col == null or not (col is Node):
+		return 0
+	var pid = (col as Node).get("player_id")
+	return int(pid) if pid != null else 0
+
+
+func _enemies_2d() -> Array:
+	var out: Array = []
+	if _player == null or not _player.is_inside_tree():
+		return out
+	var seen: Dictionary = {}
+	for entry in NetworkManager.get_roster():
+		var pid := int(entry.get("pid", 0))
+		if pid <= 0 or (pid % 2) == (_player_id % 2):
+			continue
+		for n in get_tree().get_nodes_in_group("p%d_body_2d" % pid):
+			if is_instance_valid(n) and not seen.has(n) and _is_enemy_node2d(n):
+				seen[n] = true
+				out.append(n)
+	return out
+
+
+func _damage_target(node: Node, dmg: float, kind: String = "") -> void:
+	if GameManager and dmg > 0.0:
+		GameManager.combat_hit(_player_id, _enemy_pid2d(node), dmg, kind)
 
 
 func _is_ai() -> bool:
@@ -362,10 +395,18 @@ func _alive_armed() -> bool:
 func _enemy() -> Node2D:
 	if _player == null:
 		return null
-	for n in get_tree().get_nodes_in_group(_enemy_group()):
-		if n != _player and n is Node2D and is_instance_valid(n):
-			return n as Node2D
-	return null
+	var best: Node2D = null
+	var best_d: float = INF
+	var o: Vector2 = _origin()
+	for e in _enemies_2d():
+		var n2 := e as Node2D
+		if n2 == null:
+			continue
+		var d: float = n2.global_position.distance_squared_to(o)
+		if d < best_d:
+			best_d = d
+			best = n2
+	return best
 
 
 func _origin() -> Vector2:
@@ -418,24 +459,24 @@ func _hit_scan(from: Vector2, dir: Vector2, rng: float, dmg: float) -> Vector2:
 		endp = hit.get("position", to)
 		if dmg > 0.0:
 			var col = hit.get("collider")
-			if col != null and col is Node and (col as Node).is_in_group(_enemy_group()):
-				if GameManager:
-					GameManager.apply_damage(_enemy_id(), dmg)
+			if _is_enemy_node2d(col):
+				_damage_target(col as Node, dmg)
 	return endp
 
 
 ## Area attack with knockback (shock wave / slam / rockets / C4 / fracture impact).
 func _blast(center: Vector2, radius: float, dmg: float, push: float, col: Color) -> void:
-	var e := _enemy()
-	if e != null and e.global_position.distance_to(center) <= radius + 12.0:
-		if _los(center, e.global_position):
-			if GameManager:
-				GameManager.apply_damage(_enemy_id(), dmg)
-			if e is CharacterBody2D and push > 0.0:
-				var d: Vector2 = e.global_position - center
-				if d.length() < 1.0:
-					d = Vector2.UP
-				(e as CharacterBody2D).velocity += d.normalized() * push
+	for e in _enemies_2d():
+		if e.global_position.distance_to(center) > radius + 12.0:
+			continue
+		if not _los(center, e.global_position):
+			continue
+		_damage_target(e, dmg)
+		if e is CharacterBody2D and push > 0.0:
+			var d: Vector2 = e.global_position - center
+			if d.length() < 1.0:
+				d = Vector2.UP
+			(e as CharacterBody2D).velocity += d.normalized() * push
 	_spawn_ring(center, radius, col, 0.36)
 	_spawn_orb(center, radius * 0.4, Color(col.r, col.g, col.b, 0.35), 0.24)
 
@@ -655,11 +696,10 @@ func _sweep_ray(from: Vector2, dir: Vector2) -> Vector2:
 	if not hit.is_empty():
 		endp = hit.get("position", to)
 		var col = hit.get("collider")
-		if col != null and col is Node and (col as Node).is_in_group(_enemy_group()):
+		if _is_enemy_node2d(col):
 			if not _sweep_hit:
 				_sweep_hit = true
-				if GameManager:
-					GameManager.apply_damage(_enemy_id(), DMG_SWEEP)
+				_damage_target(col as Node, DMG_SWEEP)
 	return endp
 
 
@@ -745,7 +785,7 @@ func _tick_c4(delta: float) -> void:
 		if not hit.is_empty():
 			pos = hit.get("position", pos + step)
 			var col = hit.get("collider")
-			if col != null and col is Node and (col as Node).is_in_group(_enemy_group()):
+			if _is_enemy_node2d(col):
 				_c4["ev"] = col
 			_c4["stuck"] = true
 			_c4["vel"] = Vector2.ZERO
@@ -818,8 +858,7 @@ func _melee_strike(idx: int) -> void:
 		return
 	var to: Vector2 = e.global_position - _origin()
 	if to.length() <= MELEE_REACH + 26.0 and to.normalized().dot(dir) > 0.05:
-		if GameManager:
-			GameManager.apply_damage(_enemy_id(), float(MELEE_DMG[idx]), Vector3.ZERO, "melee")
+		_damage_target(e, float(MELEE_DMG[idx]), "melee")
 		if e is CharacterBody2D:
 			(e as CharacterBody2D).velocity += dir * 190.0
 		_spawn_orb(e.global_position, 16.0, Color(0.8, 0.97, 1.0, 0.65), 0.14)

@@ -2,6 +2,8 @@ extends Node
 ## Main.gd — Builds the entire Di-Wall game at runtime.
 ## This avoids all .tscn parsing issues by constructing the node tree in code.
 
+const _GlueWallScript = preload("res://Scripts/GlueWall.gd")
+
 var env_3d: Node3D
 var env_2d: Node2D
 var hud: CanvasLayer
@@ -14,6 +16,7 @@ var p2_2d: CharacterBody2D
 
 var _hud_crosshair: ColorRect
 var ai_controller: Node = null
+var ai_controllers: Dictionary = {}   # pid -> AIController (authority only)
 
 # Spawn positions
 const P1_3D_SPAWN := Vector3(-8, 0.9, 8)
@@ -26,6 +29,11 @@ var menu_instance: Node = null
 # NetBus roster-driven player maps (pid -> body) for N-player spawning.
 var _spawned_3d: Dictionary = {}
 var _spawned_2d: Dictionary = {}
+var _snapshot_accum: float = 0.0
+var _gloo_cd: Dictionary = {}
+var _gloo_known_ids: Dictionary = {}
+var _gloo_broken_sent: Dictionary = {}
+var _gloo_next_id: int = 1
 var _extra_colors: Array = [Color(0.95, 0.6, 0.15), Color(0.35, 0.9, 0.45),
 	Color(0.85, 0.35, 0.85), Color(0.2, 0.9, 0.9)]
 
@@ -70,6 +78,9 @@ func _ready() -> void:
 	if "--clone-probe" in OS.get_cmdline_user_args() or "--clone-probe" in OS.get_cmdline_args():
 		_run_clone_probe()
 
+	if "--clone-ai-probe" in OS.get_cmdline_user_args() or "--clone-ai-probe" in OS.get_cmdline_args():
+		_run_clone_ai_probe()
+
 	if "--glue-probe" in OS.get_cmdline_user_args() or "--glue-probe" in OS.get_cmdline_args():
 		_run_glue_probe()
 	if "--glue-throw-probe" in OS.get_cmdline_user_args() or "--glue-throw-probe" in OS.get_cmdline_args():
@@ -94,6 +105,8 @@ func _ready() -> void:
 
 	if "--veh-probe" in OS.get_cmdline_user_args() or "--veh-probe" in OS.get_cmdline_args():
 		_run_veh_probe()
+	if "--nplayer-probe" in OS.get_cmdline_user_args() or "--nplayer-probe" in OS.get_cmdline_args():
+		_run_nplayer_probe()
 
 	_apply_cli_network()
 
@@ -110,7 +123,7 @@ func _is_cli_probe_mode() -> bool:
 			if flag in ["--test-visuals", "--aegis-smoke", "--ai-probe", "--probe-2d",
 				"--aero-probe", "--clone-probe", "--glue-probe", "--glue-throw-probe",
 				"--glue-shot", "--menu-probe", "--cam-shot", "--kp-probe", "--cam-probe",
-				"--bench", "--veh-probe"]:
+				"--bench", "--veh-probe", "--nplayer-probe"]:
 				return true
 	return false
 
@@ -704,6 +717,7 @@ func _run_clone_probe() -> void:
 	GameManager._health[2] = 100.0
 	p2.set("_implant_cd", 0.0)
 	p2.call("_implant_clone", Vector3(p2.global_position.x + 3.5, 0.9, p2.global_position.z))
+	_freeze_clone_ai(p2)
 	await get_tree().create_timer(0.2).timeout
 	var clone = null
 	for c in get_tree().get_nodes_in_group("p2_body_3d"):
@@ -720,6 +734,7 @@ func _run_clone_probe() -> void:
 	_slog("[CLONE] ray_on_clone landed=%s clone_gone=%s hp=%.1f" % [str(landed), str(not is_instance_valid(clone)), GameManager.get_health(2)])
 	p2.set("_implant_cd", 0.0)
 	p2.call("_implant_clone", Vector3(p2.global_position.x + 3.5, 0.9, p2.global_position.z))
+	_freeze_clone_ai(p2)
 	await get_tree().create_timer(0.2).timeout
 	var clone2 = null
 	for c in get_tree().get_nodes_in_group("p2_body_3d"):
@@ -772,6 +787,81 @@ func _run_clone_probe() -> void:
 	Input.parse_input_event(ev_kp)
 	_slog("[CLONE] input_gate lmb_planted=%d kp1_planted=%d cam=%s" % [n1 - n0, n2 - n1, str(get_viewport().get_camera_3d() != null)])
 	_slog("[CLONE] DONE")
+	get_tree().quit()
+
+
+func _freeze_clone_ai(p2: Node) -> void:
+	for c in get_tree().get_nodes_in_group("p2_body_3d"):
+		if c != p2 and is_instance_valid(c) and bool(c.get("is_idle_clone")):
+			var cai = c.get("ai_controller")
+			if cai != null and is_instance_valid(cai):
+				cai.set_process(false)
+
+
+## --clone-ai-probe: verifies Blue's decoy clones carry their own defensive AI
+## (movement / cover / Aegis shield / glue wall) without planting more clones,
+## hurting either player, or leaking their brain into a body-hop.
+func _run_clone_ai_probe() -> void:
+	await get_tree().create_timer(0.2).timeout
+	_start_game()
+	await get_tree().create_timer(0.45).timeout
+	if GameManager.timer:
+		GameManager.timer.stop()
+	var wt = GameManager.get("_warning_timer")
+	if wt:
+		wt.stop()
+	var p1 = p1_3d
+	var p2 = p2_3d
+	if p1 == null or p2 == null:
+		_slog("[CLONAI] FAIL no 3d bodies")
+		get_tree().quit()
+		return
+	var ctrl = p2.get("ai_controller")
+	if ctrl:
+		ctrl.set_process(false)
+	var sh = p2.get("_shield")
+	if sh and is_instance_valid(sh):
+		sh.set_process(false)
+		sh.set_physics_process(false)
+	GameManager._health[1] = 100.0
+	GameManager._health[2] = 100.0
+	p1.global_position = p2.global_position + Vector3(-3.5, 0.0, 0.0)
+	p2.set("_implant_cd", 0.0)
+	p2.call("_implant_clone", p2.global_position + Vector3(0.0, 0.0, 3.0))
+	await get_tree().create_timer(0.15).timeout
+	var clone = null
+	for c in get_tree().get_nodes_in_group("p2_body_3d"):
+		if c != p2 and is_instance_valid(c) and bool(c.get("is_idle_clone")):
+			clone = c
+			break
+	if clone == null:
+		_slog("[CLONAI] FAIL no clone planted")
+		get_tree().quit()
+		return
+	var cai = clone.get("ai_controller")
+	var csh = clone.get("_shield")
+	var los: bool = bool(cai.call("_clone_los")) if cai != null else false
+	var p0: Vector3 = clone.global_position
+	var n0: int = _clone_count_p2(p2)
+	await get_tree().create_timer(1.4).timeout
+	var moved: float = p0.distance_to(clone.global_position)
+	var field: bool = csh != null and (float(csh.get("field_t")) > 0.0 or float(csh.get("field_cd")) > 0.0)
+	var spawned: int = _clone_count_p2(p2) - n0
+	_slog("[CLONAI] brain=%s los=%s moved=%.2f shield=%s new_clones=%d hp1=%.1f hp2=%.1f" % [
+		str(cai != null), str(los), moved, str(field), spawned, GameManager.get_health(1), GameManager.get_health(2)])
+	# Force a close-range encounter to verify the clone's defensive Glue Wall channel.
+	p1.global_position = clone.global_position + (Vector3.ZERO - clone.global_position).normalized() * 3.0
+	cai.set("_clone_glue_cd", 0.0)
+	cai.call("reset_shared_cd")
+	var walls0: int = get_tree().get_nodes_in_group("glue_walls_3d").size()
+	await get_tree().create_timer(0.5).timeout
+	var walls1: int = get_tree().get_nodes_in_group("glue_walls_3d").size()
+	_slog("[CLONAI] glue_walls %d->%d dist=%.2f los=%s gcd=%.2f" % [
+		walls0, walls1, p1.global_position.distance_to(clone.global_position),
+		str(bool(cai.call("_clone_los"))), float(clone.get("_glue_cd"))])
+	clone.call("retire_clone_ai")
+	var retired: bool = cai == null or not is_instance_valid(cai) or cai.is_queued_for_deletion()
+	_slog("[CLONAI] retired=%s body_ai=%s" % [str(retired), str(clone.get("ai_controller") == null)])
 	get_tree().quit()
 
 
@@ -1604,6 +1694,7 @@ func _start_game() -> void:
 	if menu_instance and is_instance_valid(menu_instance):
 		menu_instance.queue_free()
 		menu_instance = null
+	GameManager.ensure_roster()
 	_build_3d_environment()
 	_build_2d_environment()
 	_build_hud()
@@ -1612,9 +1703,23 @@ func _start_game() -> void:
 	GameManager.match_restarted.connect(_on_match_restarted)
 	if not GameManager.bomb_spawned.is_connected(_spawn_bomb_networked):
 		GameManager.bomb_spawned.connect(_spawn_bomb_networked)
-	if GameManager.ai_mode:
+	if GameManager.ai_mode or GameManager.bot_pids.size() > 0:
 		_setup_ai()
 	if NetworkManager.is_online:
+		if not NetworkManager.is_registered_netbus_handler("match_snapshot"):
+			NetworkManager.register_handler("match_snapshot", _on_netbus_match_snapshot)
+		if not NetworkManager.is_registered_netbus_handler("gloo_req"):
+			NetworkManager.register_handler("gloo_req", _on_netbus_gloo_req)
+		if not NetworkManager.is_registered_netbus_handler("gloo_hit"):
+			NetworkManager.register_handler("gloo_hit", _on_netbus_gloo_hit)
+		if not NetworkManager.is_registered_netbus_handler("gloo_break"):
+			NetworkManager.register_handler("gloo_break", _on_netbus_gloo_break)
+		if not NetworkManager.is_registered_netbus_handler("gloo_state"):
+			NetworkManager.register_handler("gloo_state", _on_netbus_gloo_state)
+		if not NetworkManager.is_registered_netbus_handler("bomb_explode"):
+			NetworkManager.register_handler("bomb_explode", _on_netbus_bomb_explode)
+		if NetworkManager.is_server_authority():
+			GameManager.set_round_state(GameManager.ROUND_PLAYING)
 		_setup_network_authorities()
 		NetworkManager.notify_client_ready()
 		if not NetworkManager.peer_disconnected.is_connected(_on_peer_disconnected):
@@ -1627,6 +1732,8 @@ func _start_game() -> void:
 
 func _on_match_restarted() -> void:
 	var count := NetworkManager.get_roster().size()
+	if NetworkManager.is_online and NetworkManager.is_server_authority():
+		GameManager.set_round_state(GameManager.ROUND_PLAYING)
 	for pid in _spawned_3d.keys():
 		var b = _spawned_3d[pid]
 		if b and b.has_method("reset_state"):
@@ -1638,6 +1745,8 @@ func _on_match_restarted() -> void:
 			b.call("reset_state", Vector2(p3.x * 32.0, p3.z * 32.0))
 
 	_on_mode_changed(true)
+	if GameManager.ai_mode or GameManager.bot_pids.size() > 0:
+		_setup_ai()
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	if env_3d and not (NetworkManager and NetworkManager.is_online):
 		var cam3d = env_3d.get_node_or_null("Camera3D")
@@ -1675,9 +1784,349 @@ func _on_peer_disconnected() -> void:
 	get_tree().reload_current_scene()
 
 
+## Authority replicates a full roster snapshot (round state, health, scores and
+## every body's 3D/2D transform) to all clients at 20 Hz.
+func _process(delta: float) -> void:
+	if not (NetworkManager and NetworkManager.is_online and NetworkManager.is_server_authority() \
+			and NetworkManager.is_game_started):
+		return
+	for pid in _gloo_cd.keys():
+		_gloo_cd[pid] = maxf(float(_gloo_cd[pid]) - delta, 0.0)
+	_reconcile_gloo_auth()
+	_snapshot_accum += delta
+	if _snapshot_accum >= 0.05:
+		_snapshot_accum = 0.0
+		NetworkManager.send_to_clients("match_snapshot", _build_match_snapshot())
+
+
+func _build_match_snapshot() -> Dictionary:
+	var snap: Dictionary = {
+		"round_state": GameManager.round_state,
+		"is_3d": GameManager.is_3d_mode,
+		"health": GameManager.get_health_map(),
+		"scores": GameManager.get_score_map(),
+		"transforms_3d": {},
+		"transforms_2d": {},
+		"gloo_walls": _serialize_gloo_walls(),
+	}
+	for pid in _spawned_3d.keys():
+		var b = _spawned_3d[pid]
+		if b and is_instance_valid(b):
+			snap["transforms_3d"][int(pid)] = {
+				"pos": b.global_position,
+				"vel": b.velocity,
+				"yaw": float(b.get("_visual_yaw")),
+			}
+	for pid in _spawned_2d.keys():
+		var b2 = _spawned_2d[pid]
+		if b2 and is_instance_valid(b2):
+			snap["transforms_2d"][int(pid)] = b2.global_position
+	return snap
+
+
+func apply_match_snapshot(snap: Dictionary) -> void:
+	if snap.is_empty():
+		return
+	GameManager.apply_round_snapshot({
+		"state": snap.get("round_state", GameManager.round_state),
+		"is_3d": snap.get("is_3d", GameManager.is_3d_mode),
+		"health": snap.get("health", {}),
+		"scores": snap.get("scores", {}),
+		"over": str(snap.get("round_state", "")) == GameManager.ROUND_ENDED,
+	})
+	var t3: Dictionary = snap.get("transforms_3d", {}) if snap.get("transforms_3d", {}) is Dictionary else {}
+	for pid in t3.keys():
+		var b = _node_for_pid_3d(int(pid))
+		var d: Dictionary = t3[pid] if t3[pid] is Dictionary else {}
+		if b and is_instance_valid(b) and d.has("pos") and b.has_method("apply_net_state"):
+			b.call("apply_net_state", d["pos"], d.get("vel", Vector3.ZERO), float(d.get("yaw", 0.0)))
+	var t2: Dictionary = snap.get("transforms_2d", {}) if snap.get("transforms_2d", {}) is Dictionary else {}
+	for pid in t2.keys():
+		var b2 = _node_for_pid_2d(int(pid))
+		if b2 and is_instance_valid(b2) and t2[pid] is Vector2:
+			b2.global_position = t2[pid]
+	if snap.has("gloo_walls") and snap["gloo_walls"] is Array:
+		_apply_gloo_state(snap["gloo_walls"])
+	NetworkManager.is_game_started = true
+
+
+func _on_netbus_match_snapshot(_t: String, payload: Dictionary, _sender_peer: int, _env: Dictionary) -> void:
+	if NetworkManager.is_server_authority():
+		return
+	apply_match_snapshot(payload)
+
+
+# ── Gloo Wall authority (NetBus: gloo_req / gloo_spawn / gloo_hit / gloo_break / gloo_state) ──
+func _find_gloo_wall(id: int) -> Node:
+	if id <= 0:
+		return null
+	for w in get_tree().get_nodes_in_group("glue_walls_3d"):
+		if is_instance_valid(w) and int(w.get("wall_id")) == id:
+			return w
+	return null
+
+
+func _alive_gloo_walls() -> Array:
+	var out: Array = []
+	for w in get_tree().get_nodes_in_group("glue_walls_3d"):
+		if is_instance_valid(w) and w.get("_ending") != true:
+			out.append(w)
+	return out
+
+
+func _serialize_gloo_walls() -> Array:
+	var out: Array = []
+	for w in _alive_gloo_walls():
+		if w.has_method("serialize"):
+			out.append(w.call("serialize"))
+	return out
+
+
+func _apply_gloo_state(walls: Array) -> void:
+	var seen: Dictionary = {}
+	for d in walls:
+		if not (d is Dictionary):
+			continue
+		var id := int(d.get("wall_id", 0))
+		if id <= 0:
+			continue
+		seen[id] = true
+		var w: Node = _find_gloo_wall(id)
+		if w == null and env_3d:
+			w = _GlueWallScript.new()
+			w.name = "GlueWall"
+			env_3d.add_child(w)
+		if w and w.has_method("setup_wall"):
+			w.call("setup_wall", id, int(d.get("owner_pid", d.get("owner_id", 2))),
+				float(d.get("hp", 200.0)),
+				float(d.get("life", 22.0)),
+				int(d.get("crack_stage", 0)),
+				d.get("pos", Vector3.ZERO) if d.get("pos", Vector3.ZERO) is Vector3 else Vector3.ZERO,
+				float(d.get("yaw", 0.0)))
+	for w in _alive_gloo_walls():
+		if not seen.has(int(w.get("wall_id"))):
+			w.call("shatter")
+
+
+## Authority spawn: validates range/ground snap/obstruction/cooldown/3-wall cap.
+func _authority_spawn_gloo(pid: int, pos: Vector3, yaw: float, exact_pos: bool = false, check_obstruction: bool = true) -> Node:
+	if not NetworkManager or not NetworkManager.is_server_authority():
+		return null
+	if pid < 1 or pid > GameManager.MAX_PLAYERS:
+		return null
+	if NetworkManager.is_online and float(_gloo_cd.get(pid, 0.0)) > 0.0:
+		return null
+	var body := _node_for_pid_3d(pid)
+	if body == null or not is_instance_valid(body):
+		return null
+	var origin: Vector3 = body.global_position
+	var dir := Vector3(sin(yaw), 0.0, cos(yaw))
+	if dir.length_squared() < 0.0001:
+		dir = Vector3.FORWARD
+	dir = dir.normalized()
+	var gp: Vector3
+	if exact_pos and pos != Vector3.ZERO and Vector2(pos.x - origin.x, pos.z - origin.z).length() <= 8.0:
+		gp = Vector3(pos.x, 0.0, pos.z)
+	else:
+		var dist := clampf(Vector2(pos.x - origin.x, pos.z - origin.z).length(), 1.5, 6.0)
+		gp = Vector3(origin.x + dir.x * dist, 0.0, origin.z + dir.z * dist)
+	# Ground snap + arena clamp + obstruction shortening.
+	gp.x = clampf(gp.x, -11.0, 11.0)
+	gp.z = clampf(gp.z, -11.0, 11.0)
+	var chest := origin + Vector3.UP * 1.0
+	var to_gp := Vector3(gp.x - chest.x, 0.0, gp.z - chest.z)
+	if check_obstruction and to_gp.length() > 0.2:
+		var q := PhysicsRayQueryParameters3D.create(chest, chest + to_gp, 1, [body.get_rid()])
+		var hit := env_3d.get_world_3d().direct_space_state.intersect_ray(q)
+		if not hit.is_empty():
+			var hp2: Vector3 = hit.get("position", chest + to_gp)
+			gp = Vector3(clampf(hp2.x - dir.x * 0.2, -11.0, 11.0), 0.0, clampf(hp2.z - dir.z * 0.2, -11.0, 11.0))
+	var excl: Array = [body.get_rid()]
+	for aw in _alive_gloo_walls():
+		var ab = aw.get("body")
+		if ab != null and ab is StaticBody3D:
+			excl.append((ab as StaticBody3D).get_rid())
+	var down := PhysicsRayQueryParameters3D.create(gp + Vector3.UP * 3.0, gp + Vector3.DOWN * 5.0, 1, [])
+	down.exclude = excl
+	var dh := env_3d.get_world_3d().direct_space_state.intersect_ray(down)
+	gp.y = float(dh.get("position", gp).y) if not dh.is_empty() else 0.0
+	var alive := _alive_gloo_walls()
+	alive.sort_custom(func(a, b): return int(a.get("born")) < int(b.get("born")))
+	while alive.size() >= 3:
+		var oldest = alive.pop_front()
+		var oid := int(oldest.get("wall_id"))
+		_gloo_broken_sent[oid] = true
+		oldest.call("shatter")
+		if NetworkManager.is_online:
+			NetworkManager.send_to_clients("gloo_break", {"wall_id": oid})
+	var w: Node = _GlueWallScript.new()
+	w.name = "GlueWall"
+	env_3d.add_child(w)
+	var wid := _gloo_next_id
+	_gloo_next_id += 1
+	w.call("setup_wall", wid, pid, float(200.0), float(22.0), 0, gp, yaw)
+	_gloo_known_ids[wid] = true
+	_gloo_cd[pid] = 1.0
+	if NetworkManager.is_online:
+		NetworkManager.send_to_clients("gloo_spawn", w.call("serialize"))
+	return w
+
+
+func _authority_damage_wall(wall_id: int, amount: float) -> void:
+	if not NetworkManager or not NetworkManager.is_server_authority():
+		return
+	if amount <= 0.0 or wall_id <= 0:
+		return
+	var w: Node = _find_gloo_wall(wall_id)
+	if w == null or not w.has_method("damage_wall"):
+		return
+	w.call("damage_wall", amount)
+	if w.get("_ending") == true or float(w.get("hp")) <= 0.0:
+		_gloo_broken_sent[wall_id] = true
+		_gloo_known_ids.erase(wall_id)
+		if NetworkManager.is_online:
+			NetworkManager.send_to_clients("gloo_break", {"wall_id": wall_id})
+	elif NetworkManager.is_online:
+		NetworkManager.send_to_clients("gloo_hit", {
+			"wall_id": wall_id, "hp": float(w.get("hp")), "crack_stage": int(w.get("_crack_stage")),
+		})
+
+
+func _reconcile_gloo_auth() -> void:
+	if not NetworkManager.is_online:
+		return
+	var current: Dictionary = {}
+	for w in _alive_gloo_walls():
+		var id := int(w.get("wall_id"))
+		current[id] = true
+		if not _gloo_known_ids.has(id):
+			_gloo_known_ids[id] = true
+			if w.has_method("serialize"):
+				NetworkManager.send_to_clients("gloo_spawn", w.call("serialize"))
+	for id in _gloo_known_ids.keys():
+		if not current.has(int(id)) and not _gloo_broken_sent.has(int(id)):
+			_gloo_broken_sent[int(id)] = true
+			NetworkManager.send_to_clients("gloo_break", {"wall_id": int(id)})
+	_gloo_known_ids = current
+	_gloo_broken_sent.clear()
+
+
+func _on_netbus_gloo_req(_t: String, payload: Dictionary, sender_peer: int, envelope: Dictionary) -> void:
+	if not NetworkManager or not NetworkManager.is_server_authority():
+		return
+	var pid := int(payload.get("pid", int(envelope.get("pid", -1))))
+	if pid < 1 or pid > GameManager.MAX_PLAYERS:
+		return
+	if NetworkManager.get_pid_for_peer(sender_peer) != pid:
+		return
+	var ts := int(payload.get("ts", 0))
+	if ts > 0 and absi(Time.get_ticks_msec() - ts) > 6000:
+		return
+	var body := _node_for_pid_3d(pid)
+	if body == null or not is_instance_valid(body):
+		return
+	var origin = payload.get("origin", Vector3.ZERO)
+	if origin is Vector3 and (origin as Vector3).distance_to(body.global_position) > 12.0:
+		return
+	var yaw := float(payload.get("yaw", 0.0))
+	var pitch := clampf(float(payload.get("pitch", -0.2)), -0.95, 0.45)
+	var pos = payload.get("pos", Vector3.ZERO)
+	if not (pos is Vector3) or (pos as Vector3) == Vector3.ZERO:
+		var dist := clampf((pitch + 0.95) / 1.35 * (6.0 - 1.5) + 1.5, 1.5, 6.0)
+		pos = body.global_position + Vector3(sin(yaw), 0.0, cos(yaw)) * dist
+	_authority_spawn_gloo(pid, pos, yaw, true)
+
+
+func _on_netbus_gloo_hit(_t: String, payload: Dictionary, _sender_peer: int, _env: Dictionary) -> void:
+	if NetworkManager and NetworkManager.is_server_authority():
+		return
+	var w: Node = _find_gloo_wall(int(payload.get("wall_id", 0)))
+	if w and w.has_method("apply_remote_hit"):
+		w.call("apply_remote_hit", float(payload.get("hp", 0.0)), int(payload.get("crack_stage", 0)))
+
+
+func _on_netbus_gloo_break(_t: String, payload: Dictionary, _sender_peer: int, _env: Dictionary) -> void:
+	if NetworkManager and NetworkManager.is_server_authority():
+		return
+	var w: Node = _find_gloo_wall(int(payload.get("wall_id", 0)))
+	if w and w.has_method("shatter"):
+		w.call("shatter")
+
+
+func _on_netbus_gloo_state(_t: String, payload: Dictionary, _sender_peer: int, _env: Dictionary) -> void:
+	if NetworkManager and NetworkManager.is_server_authority():
+		return
+	var walls = payload.get("walls", [])
+	if walls is Array:
+		_apply_gloo_state(walls)
+
+
+func _on_netbus_bomb_explode(_t: String, payload: Dictionary, sender_peer: int, envelope: Dictionary) -> void:
+	if not NetworkManager or not NetworkManager.is_server_authority():
+		return
+	var pid := int(payload.get("pid", int(envelope.get("pid", -1))))
+	if NetworkManager.get_pid_for_peer(sender_peer) != pid:
+		return
+	var pos = payload.get("pos", Vector3.ZERO)
+	if not (pos is Vector3):
+		return
+	for b in get_tree().get_nodes_in_group("sticky_bombs_3d"):
+		if is_instance_valid(b) and (b as Node3D).global_position.distance_to(pos) <= 0.5:
+			if int(b.get("owner_id")) == pid and b.has_method("_do_explode"):
+				if NetworkManager.is_online:
+					b.rpc("_rpc_net_explode")
+				b.call("_do_explode", true)
+				return
+	_authority_bomb_explode(pos, pid)
+
+
+func _authority_bomb_explode(pos: Vector3, pid: int) -> void:
+	var space := env_3d.get_world_3d().direct_space_state
+	var q := PhysicsShapeQueryParameters3D.new()
+	var ss := SphereShape3D.new()
+	ss.radius = 6.0
+	q.shape = ss
+	q.transform = Transform3D(Basis(), pos)
+	for h in space.intersect_shape(q):
+		var col = h.get("collider")
+		if col == null or not (col is Node):
+			continue
+		var n := col as Node
+		if n.get("is_idle_clone") == true:
+			continue
+		var tid := int(n.get("player_id")) if n.get("player_id") != null else 0
+		if tid > 0 and tid != pid:
+			var dist := pos.distance_to((n as Node3D).global_position)
+			GameManager.apply_damage(tid, lerpf(75.0, 25.0, clampf(dist / 6.0, 0.0, 1.0)), pid, "bomb", pos)
+	for w in _alive_gloo_walls():
+		var wd: float = pos.distance_to((w as Node3D).global_position + Vector3(0.0, 1.2, 0.0))
+		if wd <= 6.5:
+			_authority_damage_wall(int(w.get("wall_id")), lerpf(150.0, 50.0, clampf(wd / 6.5, 0.0, 1.0)))
+
+
 func _on_peer_left(pid: int, peer_id: int) -> void:
 	_slog("[NET] peer_left pid=%d peer=%d roster=%s" % [pid, peer_id, str(NetworkManager.get_roster())])
-	# Body cleanup + N-player health state land with the GameManager Step 2 refactor.
+	if pid <= 0:
+		return
+	var b3 = _spawned_3d.get(pid)
+	if b3 and is_instance_valid(b3):
+		b3.queue_free()
+	_spawned_3d.erase(pid)
+	var b2 = _spawned_2d.get(pid)
+	if b2 and is_instance_valid(b2):
+		b2.queue_free()
+	_spawned_2d.erase(pid)
+	if GameManager:
+		GameManager._health.erase(pid)
+		GameManager._scores.erase(pid)
+		GameManager._broadcast_round_state()
+	for w in _alive_gloo_walls():
+		if int(w.get("owner_pid")) == pid:
+			_gloo_broken_sent[int(w.get("wall_id"))] = true
+			_gloo_known_ids.erase(int(w.get("wall_id")))
+			if NetworkManager.is_online:
+				NetworkManager.send_to_clients("gloo_break", {"wall_id": int(w.get("wall_id"))})
+			w.call("shatter")
 
 
 func _on_client_ready_for_sync(peer_id: int) -> void:
@@ -1685,34 +2134,18 @@ func _on_client_ready_for_sync(peer_id: int) -> void:
 	_setup_network_authorities()
 	NetworkManager.is_game_started = true
 	_on_mode_changed(GameManager.is_3d_mode)
-	
-	var is_3d := GameManager.is_3d_mode
-	var hp1   := GameManager.get_health(1)
-	var hp2   := GameManager.get_health(2)
-	var p1_3d_pos := p1_3d.global_position if p1_3d else Vector3.ZERO
-	var p2_3d_pos := p2_3d.global_position if p2_3d else Vector3.ZERO
-	var p1_2d_pos := p1_2d.global_position if p1_2d else Vector2.ZERO
-	var p2_2d_pos := p2_2d.global_position if p2_2d else Vector2.ZERO
-	
+	var snap := _build_match_snapshot()
 	if peer_id != 0:
-		rpc_id(peer_id, "_rpc_sync_full_match_state", is_3d, hp1, hp2, p1_3d_pos, p2_3d_pos, p1_2d_pos, p2_2d_pos)
+		rpc_id(peer_id, "_rpc_sync_full_match_state", snap)
+		NetworkManager.send_to_peer(peer_id, "gloo_state", {"walls": _serialize_gloo_walls()})
+	else:
+		NetworkManager.send_to_clients("match_snapshot", snap)
+		NetworkManager.send_to_clients("gloo_state", {"walls": _serialize_gloo_walls()})
 
 
 @rpc("authority", "call_remote", "reliable")
-func _rpc_sync_full_match_state(is_3d: bool, hp1: float, hp2: float, p1_3d_pos: Vector3, p2_3d_pos: Vector3, p1_2d_pos: Vector2, p2_2d_pos: Vector2) -> void:
-	GameManager.is_3d_mode = is_3d
-	_on_mode_changed(is_3d)
-	GameManager._health[1] = hp1
-	GameManager._health[2] = hp2
-	GameManager.health_changed.emit(1, hp1, GameManager.max_health)
-	GameManager.health_changed.emit(2, hp2, GameManager.max_health)
-	
-	if p1_3d: p1_3d.global_position = p1_3d_pos
-	if p2_3d: p2_3d.global_position = p2_3d_pos
-	if p1_2d: p1_2d.global_position = p1_2d_pos
-	if p2_2d: p2_2d.global_position = p2_2d_pos
-	
-	NetworkManager.is_game_started = true
+func _rpc_sync_full_match_state(snap: Dictionary) -> void:
+	apply_match_snapshot(snap)
 
 
 func _setup_network_authorities() -> void:
@@ -1728,8 +2161,8 @@ func _setup_network_authorities() -> void:
 		if n2:
 			n2.set_multiplayer_authority(peer_id)
 
-	var local_3d := _node_for_pid_3d(NetworkManager.local_pid)
-	var local_2d := _node_for_pid_2d(NetworkManager.local_pid)
+	var local_3d := _node_for_pid_3d(NetworkManager.local_pid())
+	var local_2d := _node_for_pid_2d(NetworkManager.local_pid())
 
 	if env_3d:
 		var cam3d = env_3d.get_node_or_null("Camera3D")
@@ -1770,45 +2203,36 @@ func _player_color(pid: int, extra_idx: int) -> Color:
 
 func _on_mode_changed(is_3d_mode: bool) -> void:
 	# Map player positions between dimensions (Scale: 32 units = 1 meter)
-	if is_3d_mode:
-		if p1_2d and p1_3d:
-			p1_3d.global_position = Vector3(
-				clampf(p1_2d.global_position.x / 32.0, -11.5, 11.5),
-				0.9,
-				clampf(p1_2d.global_position.y / 32.0, -11.5, 11.5)
-			)
-			# Carry 2D grapple momentum into 3D so a fast zip flings you into the arena.
-			var v2 := p1_2d.velocity
-			p1_3d.velocity = Vector3(
-				clampf(v2.x / 32.0, -12.0, 12.0),
-				0.0,
-				clampf(v2.y / 32.0, -12.0, 12.0)
-			)
-		if p2_2d and p2_3d:
-			p2_3d.global_position = Vector3(
-				clampf(p2_2d.global_position.x / 32.0, -11.5, 11.5),
-				0.9,
-				clampf(p2_2d.global_position.y / 32.0, -11.5, 11.5)
-			)
-			var v2b := p2_2d.velocity
-			p2_3d.velocity = Vector3(
-				clampf(v2b.x / 32.0, -12.0, 12.0),
-				0.0,
-				clampf(v2b.y / 32.0, -12.0, 12.0)
-			)
-	else:
-		if p1_3d and p1_2d:
-			p1_2d.global_position = Vector2(
-				clampf(p1_3d.global_position.x * 32.0, -368.0, 368.0),
-				clampf(p1_3d.global_position.z * 32.0, -368.0, 368.0)
-			)
-			p1_2d.velocity = Vector2.ZERO
-		if p2_3d and p2_2d:
-			p2_2d.global_position = Vector2(
-				clampf(p2_3d.global_position.x * 32.0, -368.0, 368.0),
-				clampf(p2_3d.global_position.z * 32.0, -368.0, 368.0)
-			)
-			p2_2d.velocity = Vector2.ZERO
+	var roster_pids: Array = []
+	for e in NetworkManager.get_roster():
+		var rpid := int(e.get("pid", 0))
+		if rpid > 0: roster_pids.append(rpid)
+	if roster_pids.is_empty():
+		roster_pids = [1, 2]
+	for pid in roster_pids:
+		var n3 = _node_for_pid_3d(pid)
+		var n2 = _node_for_pid_2d(pid)
+		if is_3d_mode:
+			if n2 and n3:
+				n3.global_position = Vector3(
+					clampf(n2.global_position.x / 32.0, -11.5, 11.5),
+					0.9,
+					clampf(n2.global_position.y / 32.0, -11.5, 11.5)
+				)
+				# Carry 2D grapple momentum into 3D so a fast zip flings you into the arena.
+				var v2: Vector2 = n2.velocity
+				n3.velocity = Vector3(
+					clampf(v2.x / 32.0, -12.0, 12.0),
+					0.0,
+					clampf(v2.y / 32.0, -12.0, 12.0)
+				)
+		else:
+			if n3 and n2:
+				n2.global_position = Vector2(
+					clampf(n3.global_position.x * 32.0, -368.0, 368.0),
+					clampf(n3.global_position.z * 32.0, -368.0, 368.0)
+				)
+				n2.velocity = Vector2.ZERO
 
 	# Toggle environments
 
@@ -2700,7 +3124,7 @@ func _build_help_overlay() -> PanelContainer:
 	_add_help_line(content, "F5 hold → release (3D)", "GLOO WALL - Free Fire two-step throw: hold to show a live ice hologram (pitch down = close, pitch up = far up to 6 m; yaw follows camera), release to lob a fast ice grenade that expands into a 200 HP glacial wall. Cracks as it takes damage, melts after 22 s, blocks shots and movement for both sides, slows anyone touching the frozen Pym gel. Max 3 walls - a 4th shatters the oldest. Switch abilities while holding to cancel")
 	_add_help_line(content, "F6 (3D)", "Smart Throw toggle (OFF by default) - ON: one tap on F5 deploys the Gloo Wall instantly in front of Blue, skipping the preview & grenade")
 	_add_help_line(content, "KP 3 / . (3D)", "Embiggen Punch — 6 / 12 / 32 dmg by size + knockback")
-	_add_help_line(content, "KP 1 (3D)", "Plant Clone at Crosshair (then hold KP + and press 1-9 to hop that body)")
+	_add_help_line(content, "KP 1 (3D)", "Plant AI Clone at Crosshair - decoys evade on their own (hold KP +, press 1-9 to hop)")
 	_add_help_line(content, "LMB / J / 1-4 (2D)", "AEGIS 2D kit: Palm Repulsor · Twin Beam · Core Burst · Salvo · Fire Jets · Solar Sweep")
 	_add_help_line(content, "Q / X / E / T / ; (2D)", "Shock Wave · Fracture · Dive Slam · Throw C4 / Detonate")
 	_add_help_line(content, "F2 (2D)", "Switch 2D Camera View")
@@ -2812,25 +3236,70 @@ func _spawn_bomb_networked(spawn_pos: Vector3, vel: Vector3, ang: Vector3, pid: 
 
 
 func _setup_ai() -> void:
+	# Bots run only on the authority (P2P host or dedicated headless shard).
+	if NetworkManager and NetworkManager.is_online and not NetworkManager.is_server_authority():
+		return
 	var ai_script := load("res://Scripts/AIController.gd") as GDScript
 	if not ai_script:
 		return
-	ai_controller = Node.new()
-	ai_controller.name = "AIController"
-	ai_controller.set_script(ai_script)
-	ai_controller.set("ai_player_id", GameManager.ai_plays_as)
-	ai_controller.set("ai_difficulty", GameManager.ai_difficulty)
-	add_child(ai_controller)
+	for c in ai_controllers.values():
+		if is_instance_valid(c):
+			c.queue_free()
+	ai_controllers.clear()
+	ai_controller = null
 
-	var ai_3d := p2_3d if GameManager.ai_plays_as == 2 else p1_3d
-	var ai_2d := p2_2d if GameManager.ai_plays_as == 2 else p1_2d
-	var enemy_3d := p1_3d if GameManager.ai_plays_as == 2 else p2_3d
-	var enemy_2d := p1_2d if GameManager.ai_plays_as == 2 else p2_2d
+	var bot_pids: Array = []
+	if GameManager:
+		for pid in GameManager.bot_pids.keys():
+			var bp := int(pid)
+			if bp > 0 and not bot_pids.has(bp): bot_pids.append(bp)
+		if GameManager.ai_mode:
+			var legacy := int(GameManager.ai_plays_as)
+			if legacy > 0 and not bot_pids.has(legacy): bot_pids.append(legacy)
+	bot_pids.sort()
 
-	if ai_3d: ai_3d.set("ai_controller", ai_controller)
-	if ai_2d: ai_2d.set("ai_controller", ai_controller)
+	var roster_pids: Array = []
+	for e in NetworkManager.get_roster():
+		var rp := int(e.get("pid", 0))
+		if rp > 0: roster_pids.append(rp)
+	if roster_pids.is_empty():
+		roster_pids = [1, 2]
 
-	ai_controller.call("setup", ai_3d, ai_2d, enemy_3d, enemy_2d)
+	for pid in bot_pids:
+		var ai_3d = _node_for_pid_3d(pid)
+		var ai_2d = _node_for_pid_2d(pid)
+		if ai_3d == null and ai_2d == null:
+			continue
+		var enemy_pid := 0
+		var best_dist := INF
+		for rpid in roster_pids:
+			if rpid == pid or (rpid % 2) == (pid % 2):
+				continue
+			if GameManager and GameManager.get_health(rpid) <= 0.0:
+				continue
+			var cand = _node_for_pid_3d(rpid)
+			var d: float = INF
+			if cand is Node3D and ai_3d is Node3D:
+				d = (cand as Node3D).global_position.distance_to((ai_3d as Node3D).global_position)
+			if d < best_dist:
+				best_dist = d
+				enemy_pid = rpid
+		if enemy_pid <= 0:
+			enemy_pid = (2 if (pid % 2) == 1 else 1)
+		var enemy_3d = _node_for_pid_3d(enemy_pid)
+		var enemy_2d = _node_for_pid_2d(enemy_pid)
+		var ctrl := Node.new()
+		ctrl.name = "AIController_%d" % pid
+		ctrl.set_script(ai_script)
+		ctrl.set("ai_player_id", pid)
+		ctrl.set("ai_difficulty", GameManager.ai_difficulty if GameManager else 2)
+		add_child(ctrl)
+		if ai_3d: ai_3d.set("ai_controller", ctrl)
+		if ai_2d: ai_2d.set("ai_controller", ctrl)
+		ctrl.call("setup", ai_3d, ai_2d, enemy_3d, enemy_2d)
+		ai_controllers[pid] = ctrl
+		if ai_controller == null or (GameManager and pid == int(GameManager.ai_plays_as)):
+			ai_controller = ctrl
 
 
 ## --probe-2d: automated regression probe for the 2D bugs captured in the user's
@@ -3021,6 +3490,9 @@ func _run_bench() -> void:
 		var ai0: int = Time.get_ticks_usec()
 		if ai_controller != null:
 			ai_controller.call("_process", 0.016)
+		for ctrl in ai_controllers.values():
+			if is_instance_valid(ctrl) and ctrl != ai_controller:
+				ctrl.call("_process", 0.016)
 		_slog("[BENCH] " + tag + " ai_tick_ms=" + str(snappedf(float(Time.get_ticks_usec() - ai0) / 1000.0, 0.01)))
 	_slog("[BENCH] DONE")
 	_dump_smoke()
@@ -3253,4 +3725,129 @@ func _run_glue_throw_probe() -> void:
 	await get_tree().create_timer(0.12).timeout
 	_slog("[GTHROW] smart=%s walls %d->%d preview_visible=%s" % [str(smart), after_cancel, smart_walls, str(smart_preview)])
 	_slog("[GTHROW] DONE")
+	get_tree().quit()
+
+func vi3_keys_ok(ctrl: Node) -> bool:
+	var vi: Dictionary = ctrl.call("get_virtual_input_3d")
+	return vi.has("glue_wall") and vi.has("implant_clone") and vi.has("body_hop")
+
+
+## --nplayer-probe: verify PID-keyed roster/health, authority damage + scoring,
+## round-state snapshots and NetBus input routing with 4 players.
+func _run_nplayer_probe() -> void:
+	await get_tree().create_timer(0.2).timeout
+	NetworkManager.is_online = true
+	NetworkManager.is_host = true
+	NetworkManager.set_local_pid(1)
+	NetworkManager._roster.clear()
+	NetworkManager._peer_to_pid.clear()
+	for pid in [1, 2, 3, 4]:
+		NetworkManager._register_pid(pid, pid, false)
+	NetworkManager.is_game_started = true
+	_start_game()
+	await get_tree().create_timer(0.4).timeout
+	if GameManager.timer: GameManager.timer.stop()
+	var wt = GameManager.get("_warning_timer")
+	if wt: wt.stop()
+	_slog("[NPLAYER] roster=" + str(NetworkManager.get_roster().size()) + " spawned3d=" + str(_spawned_3d.size()) + " spawned2d=" + str(_spawned_2d.size()))
+	_slog("[NPLAYER] hp3=" + str(GameManager.get_health(3)) + " hp4=" + str(GameManager.get_health(4)) + " armed3=" + str(GameManager.is_armed(3)) + " armed4=" + str(GameManager.is_armed(4)) + " local1=" + str(_node_for_pid_3d(1).get("is_local")) + " local3=" + str(_node_for_pid_3d(3).get("is_local")))
+	GameManager.apply_damage(3, 25.0, 1, "pulse", Vector3.ZERO)
+	_slog("[NPLAYER] dmg hp3=" + str(GameManager.get_health(3)) + " (expect 75)")
+	GameManager.apply_damage(3, 100.0, 1, "beam", Vector3.ZERO)
+	_slog("[NPLAYER] kill hp3=" + str(GameManager.get_health(3)) + " score1=" + str(GameManager.get_score(1)) + " state=" + GameManager.round_state + " alive=" + str(GameManager.get_alive_pids()))
+	var snap := GameManager.get_round_snapshot()
+	snap["health"][4] = 40.0
+	GameManager.apply_round_snapshot(snap)
+	_slog("[NPLAYER] snap hp4=" + str(GameManager.get_health(4)) + " (expect 40) alive=" + str(GameManager.get_alive_pids()))
+	var b3 = _node_for_pid_3d(3)
+	var env = NetworkManager.make_envelope("input", {}, 3)
+	b3.call("_on_netbus_input", "input", {"pid": 3, "inp": {"move": Vector2(1, 0), "lmb": true}}, 3, env)
+	_slog("[NPLAYER] net_inp_move=" + str(b3.get("_net_inp").get("move", Vector2.ZERO)) + " net_inp_lmb=" + str(b3.get("_net_inp").get("lmb", false)))
+	var snap2 := GameManager.get_round_snapshot()
+	snap2["state"] = "playing"
+	snap2["over"] = false
+	snap2["health"][3] = 100.0
+	snap2["health"][4] = 100.0
+	GameManager.apply_round_snapshot(snap2)
+	var p1b = _node_for_pid_3d(1)
+	var p3b = _node_for_pid_3d(3)
+	var p4b = _node_for_pid_3d(4)
+	p1b.global_position = Vector3(0.0, 0.05, -11.0)
+	p3b.global_position = Vector3(2.5, 0.05, -5.0)
+	p4b.global_position = Vector3(0.0, 0.05, -5.0)
+	var w1 = p1b.get("_weapon")
+	var hit4 = w1.call("_try_damage", {"collider": p4b, "position": p4b.global_position + Vector3.UP, "normal": Vector3.UP}, 25.0, "pulse")
+	_slog("[NPLAYER] weapon_hit_pid4 landed=" + str(hit4) + " hp4=" + str(GameManager.get_health(4)) + " (expect 75)")
+	GameManager.combat_hit(1, 3, 20.0, "beam", Vector3.ZERO)
+	_slog("[NPLAYER] combat_hit pid3 hp=" + str(GameManager.get_health(3)) + " (expect 80)")
+	var wall = _authority_spawn_gloo(4, p4b.global_position + Vector3(0.0, 0.0, -2.5), 0.0, true, false)
+	if wall != null:
+		var wid = int(wall.get("wall_id"))
+		_authority_damage_wall(wid, 60.0)
+		_slog("[NPLAYER] gloo_pid4 id=" + str(wid) + " owner=" + str(wall.get("owner_pid")) + " hp=" + str(wall.get("hp")) + " cracks=" + str(wall.get("crack_stage")) + " (expect 140/1)")
+		_authority_damage_wall(wid, 200.0)
+		await get_tree().create_timer(0.25).timeout
+		_slog("[NPLAYER] gloo_broken=" + str(not is_instance_valid(wall)))
+	else:
+		_slog("[NPLAYER] gloo_pid4 FAIL null")
+	var bomb := Bomb.new()
+	env_3d.add_child(bomb)
+	bomb.set("owner_id", 1)
+	bomb.global_position = Vector3(1.0, 0.05, -5.0)
+	bomb.call("_do_explode", true)
+	_slog("[NPLAYER] bomb hp3=" + str(GameManager.get_health(3)) + " hp4=" + str(GameManager.get_health(4)) + " (both < 80)")
+
+	# Step 4: restart_match() on >2 PIDs (exercises WeaponFactory.clear_all null guards).
+	GameManager.restart_match()
+	await get_tree().create_timer(0.2).timeout
+	_slog("[NPLAYER] restart_match roster=" + str(NetworkManager.get_roster().size()) + " hp3=" + str(GameManager.get_health(3)) + " hp4=" + str(GameManager.get_health(4)) + " (expect 100 / 100)")
+
+	# Step 4: authority-only AI bot driving a PID > 2 through the virtual-input path.
+	GameManager.set_bot(3, true)
+	_setup_ai()
+	var ai3 = ai_controllers.get(3)
+	var ai3_pid := -1
+	var attached := false
+	var enemy_pid := -1
+	var move_len := 0.0
+	var channels := false
+	var acked := false
+	if ai3 != null:
+		ai3_pid = int(ai3.get("ai_player_id"))
+		attached = (_node_for_pid_3d(3).get("ai_controller") == ai3)
+		var e3 = ai3.get("_enemy_3d")
+		if e3 != null: enemy_pid = int(e3.get("player_id"))
+		for i in 20:
+			ai3.call("_process_prof", 0.016)
+			var step_vi: Dictionary = ai3.call("get_virtual_input_3d")
+			var step_mv: Vector2 = step_vi.get("move", Vector2.ZERO)
+			move_len = maxf(move_len, step_mv.length())
+		channels = vi3_keys_ok(ai3)
+		ai3.set("_virt_glue_wall", {"pos": Vector3.ZERO, "yaw": 0.0})
+		ai3.call("ack_oneshot_3d")
+		acked = (ai3.get("_virt_glue_wall") == null)
+		_slog("[NPLAYER] ai_bot pid=" + str(ai3_pid) + " attached=" + str(attached) + " enemy=" + str(enemy_pid) + " move=" + str(snappedf(move_len, 0.01)) + " channels=" + str(channels) + " ack=" + str(acked))
+	else:
+		_slog("[NPLAYER] ai_bot FAIL null")
+	# Simulate a joining client: wipe local controllers, then call _setup_ai as non-authority.
+	for c in ai_controllers.values():
+		if is_instance_valid(c): c.queue_free()
+	ai_controllers.clear()
+	ai_controller = null
+	var prev_host: bool = NetworkManager.is_host
+	NetworkManager.is_host = false
+	_setup_ai()
+	var client_controllers := ai_controllers.size()
+	NetworkManager.is_host = prev_host
+	_setup_ai()
+	_slog("[NPLAYER] ai_authority client_controllers=" + str(client_controllers) + " authority_controllers=" + str(ai_controllers.size()) + " (expect 0 / 1)")
+
+	# Step 4: HUD scoreboard for 4 players.
+	if hud and hud.has_method("get_scoreboard_lines"):
+		hud.call("_refresh_scoreboard")
+		var lines: Array = hud.call("get_scoreboard_lines")
+		var hdr_node = hud.get("_scoreboard_vbox").get_node_or_null("Header") if hud.get("_scoreboard_vbox") != null else null
+		var hdr_text := (hdr_node as Label).text if hdr_node is Label else ""
+		_slog("[NPLAYER] hud_scoreboard rows=" + str(lines.size()) + " header=" + hdr_text + " visible=" + str(hud.get("_scoreboard_panel").visible))
+	_slog("[NPLAYER] DONE")
 	get_tree().quit()

@@ -123,14 +123,17 @@ var _target_points: Dictionary = {}
 var _pt_names = ["head", "neck", "hip", "elbow_l", "hand_l", "elbow_r", "hand_r", "knee_l", "foot_l", "knee_r", "foot_r"]
 var _facing_right: bool = true
 
-@onready var _input_pid: int = 1 if (NetworkManager and NetworkManager.is_online) else player_id
-@onready var _act_left: String = "p%d_left" % _input_pid
-@onready var _act_right: String = "p%d_right" % _input_pid
-@onready var _act_up: String = "p%d_up" % _input_pid
-@onready var _act_down: String = "p%d_down" % _input_pid
-@onready var _act_jump: String = "p%d_jump" % _input_pid
-@onready var _act_fire: String = "p%d_fire" % _input_pid
-@onready var _act_grapple: String = "p%d_grapple" % _input_pid
+## N-player: local keyboard input comes from the local PID (odd = AEGIS p1 slot,
+## even = numpad p2 slot), not the hardcoded online PID 1.
+@onready var _input_pid: int = NetworkManager.local_pid() if (NetworkManager and NetworkManager.is_online) else player_id
+@onready var _key_slot: int = 1 if (_input_pid % 2) == 1 else 2
+@onready var _act_left: String = "p%d_left" % _key_slot
+@onready var _act_right: String = "p%d_right" % _key_slot
+@onready var _act_up: String = "p%d_up" % _key_slot
+@onready var _act_down: String = "p%d_down" % _key_slot
+@onready var _act_jump: String = "p%d_jump" % _key_slot
+@onready var _act_fire: String = "p%d_fire" % _key_slot
+@onready var _act_grapple: String = "p%d_grapple" % _key_slot
 
 # Set when a virtual wall/ceiling kick fires: forces AIR for that frame so the
 # surface branch below cannot overwrite the kick velocity.
@@ -156,7 +159,7 @@ func _ready() -> void:
 	# AEGIS 2D attack kit: the armed 2D fighter (Blue, P2) wields Iron Man's weapons
 	# — Palm Repulsor, Twin Beam, Core Burst, Salvo, Jets, Sweep, Shock, Fracture,
 	# Dive Slam, melee combo and C4 — rebuilt with 2D physics + 2D graphics.
-	if player_id == 2:
+	if (player_id % 2) == 0:
 		_weapon = _Wpn2Script.new()
 		_weapon.name = "Aegis2D"
 		add_child(_weapon)
@@ -175,8 +178,8 @@ func _setup_stickman() -> void:
 
 	# P1 is Iron Man in 3D — his 2D shadow keeps the red core rim, gets gold
 	# arm rims, a cyan arc reactor and cyan eyes so both dimensions read as him.
-	_is_iron_shadow = (player_id == 1)
-	_team_color = Color(0.85, 0.15, 0.15) if player_id == 1 else Color(0.2, 0.5, 1.0)
+	_is_iron_shadow = (player_id % 2) == 1
+	_team_color = Color(0.85, 0.15, 0.15) if (player_id % 2) == 1 else Color(0.2, 0.5, 1.0)
 	var glow_col := _team_color
 	glow_col.a = 0.5
 	var iron_gold := Color(0.95, 0.70, 0.22, 0.55)
@@ -261,7 +264,7 @@ func _make_line(col: Color, w: float) -> Line2D:
 func _setup_grapple_visuals() -> void:
 	# P2 Blue is the armed AEGIS fighter in 2D — they never grapple.
 	# P1 Red is the unarmed victim who grapples in 2D.
-	if player_id == 2:
+	if (player_id % 2) == 0:
 		return
 
 	# ── Cable ───────────────────────────────────────────────────────────
@@ -691,7 +694,7 @@ func _physics_process_prof(delta: float) -> void:
 
 	var input_x = Input.get_axis(_act_left, _act_right)
 	var input_y = Input.get_axis(_act_up, _act_down)
-	var is_running := Input.is_physical_key_pressed(KEY_SHIFT) if _input_pid == 1 else Input.is_physical_key_pressed(KEY_KP_ENTER)
+	var is_running := Input.is_physical_key_pressed(KEY_SHIFT) if _key_slot == 1 else Input.is_physical_key_pressed(KEY_KP_ENTER)
 	var is_crouching := Input.is_action_pressed(_act_down)
 
 	if ai_controller and is_instance_valid(ai_controller) and ai_controller.has_method("get_virtual_input_2d"):
@@ -728,7 +731,7 @@ func _physics_process_prof(delta: float) -> void:
 	_log_timer_2d += delta
 	if _log_timer_2d >= 0.25 and _debug_log_2d:
 		_log_timer_2d = 0.0
-		var tag := "RED 2D PLAYER" if player_id == 1 else "BLUE 2D PLAYER"
+		var tag := "RED 2D PLAYER" if (player_id % 2) == 1 else "BLUE 2D PLAYER"
 		var is_zip := _grapple_state == GrappleState.ZIPPING
 		print("[%s] Pos: %s | State: %d | Input: (%s, %s) | Vel: %s | Zipping: %s" % [
 			tag, global_position, _current_state, input_x, input_y, velocity, is_zip
@@ -1300,7 +1303,6 @@ func _fire() -> void:
 	get_tree().create_timer(0.2).timeout.connect(func(): _is_shooting = false)
 	_spawn_muzzle_flash_2d()
 	
-	var target_id: int = 1 if player_id == 2 else 2
 	var space := get_world_2d().direct_space_state
 	var mouse_pos: Vector2 = get_global_mouse_position()
 	if ai_controller and is_instance_valid(ai_controller) and ai_controller.has_method("get_virtual_input_2d"):
@@ -1321,9 +1323,16 @@ func _fire() -> void:
 		hit_pos = hit.get("position")
 		var hit_normal = hit.get("normal", Vector2.UP)
 		var collider = hit.get("collider")
-		if collider != null and collider.is_in_group("p%d_body_2d" % target_id):
+		var hit_pid := 0
+		if collider != null:
+			var pv = collider.get("player_id")
+			if pv != null and collider.get("is_idle_clone") != true:
+				var tid := int(pv)
+				if tid > 0 and tid != player_id and (tid % 2) != (player_id % 2):
+					hit_pid = tid
+		if hit_pid > 0:
 			if GameManager:
-				GameManager.apply_damage(target_id, damage)
+				GameManager.combat_hit(player_id, hit_pid, damage)
 			_spawn_blood_2d(hit_pos, hit_normal)
 			
 	_draw_tracer_2d(global_position + dir_to_target * 16.0, hit_pos)

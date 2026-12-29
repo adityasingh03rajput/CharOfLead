@@ -19,7 +19,7 @@ const MAX_PLAYERS := 32
 var is_online:       bool = false
 var is_host:         bool = false
 var is_game_started: bool = false
-var local_pid:       int  = 1    ## player id of this peer (1=Red, 2=Blue, 3+=future)
+var _local_pid:      int  = 1    ## player id of this peer (1=Red, 2=Blue, 3..32=extra)
 var remote_peer_id:  int  = 0    ## legacy 2P shortcut
 var current_room_code: String = ""
 
@@ -39,10 +39,20 @@ func _process(_delta: float) -> void:
 		net_tick += 1
 
 
+## Player id of this peer. A function so Player3D can use
+## `NetworkManager.local_pid() == player_id` for its `is_local` check.
+func local_pid() -> int:
+	return _local_pid
+
+
+func set_local_pid(pid: int) -> void:
+	_local_pid = clampi(pid, 1, MAX_PLAYERS)
+
+
 # ── NetBus envelope + authority API ───────────────────────────────────────────
 
 func make_envelope(t: String, payload: Dictionary = {}, pid: int = -1) -> Dictionary:
-	return {"t": t, "s": net_tick, "pid": local_pid if pid < 0 else pid, "d": payload}
+	return {"t": t, "s": net_tick, "pid": _local_pid if pid < 0 else pid, "d": payload}
 
 
 ## Sorted [{pid: int, peer_id: int}, ...]. Offline returns the local 2-player set
@@ -70,7 +80,9 @@ func get_pid_for_peer(peer_id: int) -> int:
 func get_authority_peer(pid: int) -> int:
 	if not is_online:
 		return 1
-	if pid == local_pid:
+	if _roster.has(pid):
+		return int(_roster[pid])
+	if pid == _local_pid:
 		return multiplayer.get_unique_id()
 	return 1
 
@@ -79,7 +91,7 @@ func get_authority_peer(pid: int) -> int:
 func is_authority(pid: int = -1) -> bool:
 	if not is_online:
 		return true
-	var p := local_pid if pid < 0 else pid
+	var p := _local_pid if pid < 0 else pid
 	return get_authority_peer(p) == multiplayer.get_unique_id()
 
 
@@ -134,6 +146,10 @@ func unregister_handler(t: String) -> void:
 	_netbus_handlers.erase(t)
 
 
+func is_registered_netbus_handler(t: String) -> bool:
+	return _netbus_handlers.has(t)
+
+
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_netbus(envelope: Dictionary) -> void:
 	_dispatch_netbus(envelope, multiplayer.get_remote_sender_id())
@@ -175,6 +191,8 @@ func _register_pid(pid: int, peer_id: int, emit_signal: bool = true) -> void:
 func allocate_pid(peer_id: int) -> int:
 	if _peer_to_pid.has(peer_id):
 		return int(_peer_to_pid[peer_id])
+	if _next_pid > MAX_PLAYERS:
+		return -1
 	var pid := _next_pid
 	_next_pid += 1
 	_register_pid(pid, peer_id)
@@ -186,7 +204,7 @@ func _assign_role_to_peer(peer_id: int, pid: int, map_id: int = 0) -> void:
 	# Legacy RPC kept intact: 2P clients/Main.gd still receive the same payload.
 	rpc_id(peer_id, "_rpc_assign_role", pid, map_id)
 	# NetBus roster keeps every peer's pid <-> peer_id map in sync for N players.
-	broadcast("roster", {"roster": get_roster(), "server_pid": local_pid, "map": map_id})
+	broadcast("roster", {"roster": get_roster(), "server_pid": _local_pid, "map": map_id})
 
 
 # ── Transport factory (clean hooks: websocket / enet / webrtc) ────────────────
@@ -296,7 +314,7 @@ func start_server(kind: String = "websocket", chosen_role: int = 0, port: int = 
 		current_room_code = room_code.strip_edges()
 	else:
 		generate_random_room_code()
-	local_pid = (randi_range(1, 2) if chosen_role == 0 else chosen_role) if kind == "websocket" and chosen_role in [1, 2] else 1
+	_local_pid = (randi_range(1, 2) if chosen_role == 0 else chosen_role) if kind == "websocket" and chosen_role in [1, 2] else 1
 	var created := _create_peer(kind, true, "", port)
 	if created["error"] != "":
 		return created["error"]
@@ -308,8 +326,8 @@ func start_server(kind: String = "websocket", chosen_role: int = 0, port: int = 
 	net_tick  = 0
 	_roster.clear()
 	_peer_to_pid.clear()
-	_next_pid = 2 if local_pid == 1 else 1
-	_register_pid(local_pid, multiplayer.get_unique_id(), false)
+	_next_pid = 2 if _local_pid == 1 else 1
+	_register_pid(_local_pid, multiplayer.get_unique_id(), false)
 	return ""
 
 
@@ -512,7 +530,7 @@ func _on_peer_disconnected(id: int) -> void:
 
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_assign_role(pid: int, map_id: int = 0) -> void:
-	local_pid = pid
+	set_local_pid(pid)
 	GameManager.selected_map = map_id
 	var own_peer := multiplayer.get_unique_id()
 	_roster.clear()

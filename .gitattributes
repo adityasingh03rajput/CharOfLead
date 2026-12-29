@@ -1,0 +1,2 @@
+CharOfLead_Build.zip filter=lfs diff=lfs merge=lfs -text
+Build/CharOfLead.exe filter=lfs diff=lfs merge=lfs -text

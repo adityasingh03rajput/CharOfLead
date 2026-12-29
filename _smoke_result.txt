@@ -1,0 +1,31 @@
+[SMOKE] cam=true script=res://Scripts/CameraController3D.gd
+[SMOKE] cam_target=Player1_3D:<CharacterBody3D#67729622991> fov=61.0752372741699 pos=(-7.293142, 2.079769, 11.92242)
+[SMOKE] p1=Player1_3D:<CharacterBody3D#67729622991> iron=true suit=IronManSuit:<Node3D#67847063517>
+[SMOKE] p2_iron=false
+[SMOKE] p2_suit=IronManSuit:<Node3D#72846674190> palette=1 armor=(0.075, 0.27, 0.93, 1.0)
+[SMOKE] state0={ "flying": false, "boost": false, "speed": 0.0, "altitude": 0.05009216815233 }
+[SMOKE] after_launch pos=(-8.0, 1.852506, 8.0) state={ "flying": true, "boost": false, "speed": 0.0, "altitude": 1.85250568389893 }
+[SMOKE] cam_air pos=(-7.251886, 3.88642, 11.92261) fov=61.0257606506348 rot=(-0.066, 0.0, 0.056356)
+[SMOKE] rig_children=1 joints=17 visible=true
+[SMOKE] aim_err_deg=0.32704298443642 cam_yaw=0.18479230434276 pitch=-0.18558765667409 cam_pos=(-6.480001, 2.644971, 11.9285)
+[SMOKE] shoot wpn=0 rot_x=-0.18558765947819->-0.18575321137905 recoil=0.00335249950808 pitch=-0.18558765667409 hp2=88.0
+[SMOKE] shoot wpn=1 rot_x=-0.18545530736446->-0.18007200956345 recoil=0.0011926984856 pitch=-0.18558765667409 hp2=94.0
+[SMOKE] recoil_settled=0.00000031160269 rot_x=-0.18558697402477 pitch=-0.18558765667409
+[SMOKE] melee_ok hp2=94.0
+[SMOKE] arsenal=res://Scripts/WeaponFactory.gd set_controls=true shield=true shield_group=1
+[SMOKE] arsenal dmg pulse=36.0 beam=30.0 chest=48.0 salvo=48.0 flame=25.0 sweep=20.0 shock=22.0 fracture=45.0
+[SMOKE] arsenal dmg melee=8.0 dive_slam=40.0 (waited 0.0s)
+[SMOKE] shield guard=9.0 (expect 9) parry=0.0 (0) riposte=20.0 (20) field_absorbed=3/3 leak=30.0 dodge_iframe=0.0 state={ "field_t": 0.0, "field_cd": 0.0, "charges": 0, "guard": false, "parry_window": 0.0, "invuln": 0.0, "dodge_t": 0.0, "dodge_cd": 0.00333333333333, "absorbs": 3, "parries": 1 }
+[SMOKE] clones_planted=1
+[SMOKE] antman tiny={ "size": "tiny", "scale": 0.24, "punch_cd": 0.0, "stomp_cd": 0.0, "punches": 0, "stomps": 0, "radius": 0.0599999986589, "height": 0.43200001120567, "hits": 0.0, "in_mult": 0.42 } in_tiny_dmg=16.8 (16.8) tiny_punch=6.0 (6)
+[SMOKE] antman giant={ "size": "giant", "scale": 2.7, "punch_cd": 0.0, "stomp_cd": 0.0, "punches": 1, "stomps": 0, "radius": 0.67500001192093, "height": 4.8600001335144, "hits": 6.0, "in_mult": 0.62 } in_giant_dmg=24.8 (24.8) giant_punch=32.0 (32) kb=3.88
+[SMOKE] antman stomp_ok=true dmg=34.0 (34) kb=4.21 cd_blocks=true normal=normal/1.0
+[SMOKE] cam_ant follow eh_tiny=0.32 cam_y=1.91 dist=4.21 | eh_giant=3.62 cam_y=5.2 dist=4.21 | delta_y=3.3 (expect ~3.30)
+[SMOKE] swapped_to_2d cam_valid=true fov=61.0376205444336
+[SMOKE] 2d p1=(-256.0, 324.8722) p2=(256.0, -187.1278) <- 3d p1=(-8.0, 0.9, 8.0) p2=(8.0, 0.9, -8.0)
+[SMOKE] 2d_spawns p1=(-256.0, 256.0) p2=(256.0, -256.0) (3d shadows: (-256.0, 256.0) / (256.0, -256.0))
+[SMOKE] graph2d nodes=138 floor_path=1 shelf_path=6 wallC_path=9
+[SMOKE] 2d_roles armed1=false armed2=true p1_cable=true p2_weapon2d=true
+[SMOKE] 2d aegis dmg pulse3=48.0 (expect 48) beam=24.0 chest=48.0 salvo=48.0 jets=30.0 sweep=20.0 (20) shock=22.0 (22) fracture=45.0 (45) melee=8.0 (8) c4=30.0 (30)
+[SMOKE] swapped_to_3d cam_valid=true fov=61.0580253601074 cam_pos=(-6.168549, 2.979462, 11.80851) yaw=0.26019302319916
+[SMOKE] DONE

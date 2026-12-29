@@ -23,6 +23,12 @@ const P2_2D_SPAWN := Vector2(256, -256)   # shadow of P2_3D_SPAWN (8, -8) at 32 
 
 var menu_instance: Node = null
 
+# NetBus roster-driven player maps (pid -> body) for N-player spawning.
+var _spawned_3d: Dictionary = {}
+var _spawned_2d: Dictionary = {}
+var _extra_colors: Array = [Color(0.95, 0.6, 0.15), Color(0.35, 0.9, 0.45),
+	Color(0.85, 0.35, 0.85), Color(0.2, 0.9, 0.9)]
+
 # --- COL vehicle prop (Blender-made green chassis + articulated crane, Assets/Veh_GreenCrane.glb) ---
 # Parked in the south-east corner of the 3D arena, parallel to the south wall.
 # Solid prop: players collide with it (layer 1 = walls). Kept away from both spawn
@@ -88,6 +94,74 @@ func _ready() -> void:
 
 	if "--veh-probe" in OS.get_cmdline_user_args() or "--veh-probe" in OS.get_cmdline_args():
 		_run_veh_probe()
+
+	_apply_cli_network()
+
+
+## CLI network flags: --server [--port=N] [--room=CODE] [--transport=websocket|enet]
+##                     --client=ip:port [--room=CODE]
+##                     --room=CODE (join WebSocket relay by room code)
+## Probe / headless test modes never open a socket.
+func _is_cli_probe_mode() -> bool:
+	for a in OS.get_cmdline_user_args():
+		var s := str(a)
+		if s.begins_with("--"):
+			var flag := s.split("=", true, 1)[0]
+			if flag in ["--test-visuals", "--aegis-smoke", "--ai-probe", "--probe-2d",
+				"--aero-probe", "--clone-probe", "--glue-probe", "--glue-throw-probe",
+				"--glue-shot", "--menu-probe", "--cam-shot", "--kp-probe", "--cam-probe",
+				"--bench", "--veh-probe"]:
+				return true
+	return false
+
+
+func _apply_cli_network() -> void:
+	if _is_cli_probe_mode():
+		return
+	var args := OS.get_cmdline_user_args()
+	var room_code := ""
+	var cli_transport := "enet"
+	var explicit_transport := false
+	var server_cmd := ""
+	var client_target := ""
+	var port := NetworkManager.DEFAULT_PORT
+	for a in args:
+		var s := str(a)
+		if s == "--server" or s.begins_with("--server="):
+			server_cmd = s
+		elif s.begins_with("--client="):
+			client_target = s.trim_prefix("--client=")
+		elif s.begins_with("--room="):
+			room_code = s.trim_prefix("--room=")
+		elif s.begins_with("--port="):
+			port = int(s.trim_prefix("--port="))
+		elif s.begins_with("--transport="):
+			cli_transport = s.trim_prefix("--transport=").to_lower()
+			explicit_transport = true
+	if client_target == "" and room_code != "" and server_cmd == "" and not explicit_transport:
+		cli_transport = "websocket"
+	if server_cmd != "":
+		var kind := cli_transport
+		if server_cmd.begins_with("--server="):
+			var spec := server_cmd.trim_prefix("--server=").to_lower()
+			if spec in ["websocket", "ws", "enet"]:
+				kind = "websocket" if spec == "ws" else spec
+		var err := NetworkManager.start_server(kind, 0, port, room_code)
+		_slog("[NETCLI] server transport=%s port=%d room=%s err='%s'" % [kind, NetworkManager.server_port, NetworkManager.get_room_code(), err])
+	elif client_target != "":
+		var kind := cli_transport
+		var host := client_target
+		if host.contains("://") or host.contains("onrender.com") or host.contains("playit.gg") or host.contains("ngrok.io"):
+			kind = "websocket"
+		if kind == "enet" and host.contains(":"):
+			var parts := host.rsplit(":", true, 1)
+			host = parts[0]
+			port = int(parts[1])
+		var err := NetworkManager.connect_client(kind, host, port, room_code)
+		_slog("[NETCLI] client transport=%s target=%s:%d err='%s'" % [kind, host, port, err])
+	elif room_code != "":
+		var err := NetworkManager.connect_client(cli_transport, room_code, port, room_code)
+		_slog("[NETCLI] join room=%s err='%s'" % [room_code, err])
 
 
 func _run_visual_test_sequence() -> void:
@@ -1545,15 +1619,23 @@ func _start_game() -> void:
 		NetworkManager.notify_client_ready()
 		if not NetworkManager.peer_disconnected.is_connected(_on_peer_disconnected):
 			NetworkManager.peer_disconnected.connect(_on_peer_disconnected)
+		if not NetworkManager.peer_left.is_connected(_on_peer_left):
+			NetworkManager.peer_left.connect(_on_peer_left)
 		if NetworkManager.is_host and not NetworkManager.client_ready_for_sync.is_connected(_on_client_ready_for_sync):
 			NetworkManager.client_ready_for_sync.connect(_on_client_ready_for_sync)
 
 
 func _on_match_restarted() -> void:
-	if p1_3d and p1_3d.has_method("reset_state"): p1_3d.call("reset_state", P1_3D_SPAWN)
-	if p2_3d and p2_3d.has_method("reset_state"): p2_3d.call("reset_state", P2_3D_SPAWN)
-	if p1_2d and p1_2d.has_method("reset_state"): p1_2d.call("reset_state", P1_2D_SPAWN)
-	if p2_2d and p2_2d.has_method("reset_state"): p2_2d.call("reset_state", P2_2D_SPAWN)
+	var count := NetworkManager.get_roster().size()
+	for pid in _spawned_3d.keys():
+		var b = _spawned_3d[pid]
+		if b and b.has_method("reset_state"):
+			b.call("reset_state", _spawn_pos_3d(int(pid), count))
+	for pid in _spawned_2d.keys():
+		var b = _spawned_2d[pid]
+		if b and b.has_method("reset_state"):
+			var p3 := _spawn_pos_3d(int(pid), count)
+			b.call("reset_state", Vector2(p3.x * 32.0, p3.z * 32.0))
 
 	_on_mode_changed(true)
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -1593,6 +1675,11 @@ func _on_peer_disconnected() -> void:
 	get_tree().reload_current_scene()
 
 
+func _on_peer_left(pid: int, peer_id: int) -> void:
+	_slog("[NET] peer_left pid=%d peer=%d roster=%s" % [pid, peer_id, str(NetworkManager.get_roster())])
+	# Body cleanup + N-player health state land with the GameManager Step 2 refactor.
+
+
 func _on_client_ready_for_sync(peer_id: int) -> void:
 	if not NetworkManager or not NetworkManager.is_host: return
 	_setup_network_authorities()
@@ -1629,15 +1716,17 @@ func _rpc_sync_full_match_state(is_3d: bool, hp1: float, hp2: float, p1_3d_pos: 
 
 
 func _setup_network_authorities() -> void:
-	var host_pid   := NetworkManager.local_pid if NetworkManager.is_host else (3 - NetworkManager.local_pid)
-	var client_pid := 3 - host_pid
-	var client_peer := (NetworkManager.remote_peer_id if NetworkManager.is_host
-			else multiplayer.get_unique_id())
-
-	_node_for_pid_3d(host_pid).set_multiplayer_authority(1)
-	_node_for_pid_2d(host_pid).set_multiplayer_authority(1)
-	_node_for_pid_3d(client_pid).set_multiplayer_authority(client_peer)
-	_node_for_pid_2d(client_pid).set_multiplayer_authority(client_peer)
+	for entry in NetworkManager.get_roster():
+		var pid := int(entry.get("pid", 0))
+		var peer_id := int(entry.get("peer_id", 1))
+		if pid <= 0 or peer_id <= 0:
+			continue
+		var n3 := _node_for_pid_3d(pid)
+		var n2 := _node_for_pid_2d(pid)
+		if n3:
+			n3.set_multiplayer_authority(peer_id)
+		if n2:
+			n2.set_multiplayer_authority(peer_id)
 
 	var local_3d := _node_for_pid_3d(NetworkManager.local_pid)
 	var local_2d := _node_for_pid_2d(NetworkManager.local_pid)
@@ -1654,11 +1743,29 @@ func _setup_network_authorities() -> void:
 
 
 func _node_for_pid_3d(pid: int) -> Node:
+	if _spawned_3d.has(pid):
+		return _spawned_3d[pid]
 	return p1_3d if pid == 1 else p2_3d
 
 
 func _node_for_pid_2d(pid: int) -> Node:
+	if _spawned_2d.has(pid):
+		return _spawned_2d[pid]
 	return p1_2d if pid == 1 else p2_2d
+
+
+func _spawn_pos_3d(pid: int, count: int) -> Vector3:
+	if pid == 1: return P1_3D_SPAWN
+	if pid == 2: return P2_3D_SPAWN
+	var extras := maxi(1, count - 2)
+	var ang := TAU * float(pid - 3) / float(extras) + PI * 0.25
+	return Vector3(cos(ang) * 9.5, 0.9, sin(ang) * 9.5)
+
+
+func _player_color(pid: int, extra_idx: int) -> Color:
+	if pid == 1: return Color(0.85, 0.15, 0.15)
+	if pid == 2: return Color(0.20, 0.40, 0.95)
+	return _extra_colors[extra_idx % _extra_colors.size()]
 
 
 func _on_mode_changed(is_3d_mode: bool) -> void:
@@ -1878,11 +1985,24 @@ func _build_3d_environment() -> void:
 	_build_stylized_spawn_pad(env_3d, Vector3(-8, 0, 8), Color(1.0, 0.15, 0.1))
 	_build_stylized_spawn_pad(env_3d, Vector3(8, 0, -8), Color(0.15, 0.45, 1.0))
 
-	# === PLAYERS ===
-	p1_3d = _make_player_3d(1, true,  P1_3D_SPAWN, Color(0.85, 0.15, 0.15))
-	env_3d.add_child(p1_3d)
-	p2_3d = _make_player_3d(2, false, P2_3D_SPAWN, Color(0.20, 0.40, 0.95))
-	env_3d.add_child(p2_3d)
+	# === PLAYERS (spawn from NetworkManager.get_roster()) ===
+	_spawned_3d.clear()
+	var roster_3d := NetworkManager.get_roster()
+	var extra_idx := 0
+	for entry in roster_3d:
+		var pid := int(entry.get("pid", 0))
+		if pid <= 0:
+			continue
+		var col := _player_color(pid, extra_idx)
+		if pid >= 3:
+			extra_idx += 1
+		var body := _make_player_3d(pid, pid == 1, _spawn_pos_3d(pid, roster_3d.size()), col)
+		env_3d.add_child(body)
+		_spawned_3d[pid] = body
+		if pid == 1:
+			p1_3d = body
+		elif pid == 2:
+			p2_3d = body
 
 	# === CAMERA ===
 	# Follows the human's 3D fighter — P1 by default, P2 in "vs AI (Human Blue)"
@@ -2093,15 +2213,26 @@ func _build_2d_environment() -> void:
 	_add_2d_wall_neon(env_2d, Vector2(0, 0),       Vector2(32, 288), wall_col, inner_edge) # B
 	_add_2d_wall_neon(env_2d, Vector2(128, 128),   Vector2(256, 32), wall_col, inner_edge) # C
 
-	# --- Player 1 (Iron Man — unarmed in 2D: he grapples) ---
-	p1_2d = _make_player_2d(1, false, P1_2D_SPAWN, Color(0.85, 0.15, 0.15))
-	env_2d.add_child(p1_2d)
-	_add_2d_player_glow(p1_2d, Color(1.0, 0.2, 0.15))
-
-	# --- Player 2 (Blue — armed in 2D with the AEGIS 2D attack kit) ---
-	p2_2d = _make_player_2d(2, true, P2_2D_SPAWN, Color(0.20, 0.40, 1.0))
-	env_2d.add_child(p2_2d)
-	_add_2d_player_glow(p2_2d, Color(0.2, 0.6, 1.0))
+	# --- Players (spawn from NetworkManager.get_roster()) ---
+	_spawned_2d.clear()
+	var roster_2d := NetworkManager.get_roster()
+	var extra_idx2 := 0
+	for entry in roster_2d:
+		var pid := int(entry.get("pid", 0))
+		if pid <= 0:
+			continue
+		var col := _player_color(pid, extra_idx2)
+		if pid >= 3:
+			extra_idx2 += 1
+		var p3 := _spawn_pos_3d(pid, roster_2d.size())
+		var body := _make_player_2d(pid, pid == 2, Vector2(p3.x * 32.0, p3.z * 32.0), col)
+		env_2d.add_child(body)
+		_add_2d_player_glow(body, col)
+		_spawned_2d[pid] = body
+		if pid == 1:
+			p1_2d = body
+		elif pid == 2:
+			p2_2d = body
 
 	# --- 2D Camera ---
 	var cam2d_script := load("res://Scripts/CameraController2D.gd") as GDScript

@@ -1,0 +1,48 @@
+ERROR: Error opening file 'd:/CharOfLead/menu_bg.png'.
+   at: load_image (core/io/image_loader.cpp:91)
+   GDScript backtrace (most recent call first):
+       [0] _build_ui (res://Scripts/MainMenu.gd:67)
+       [1] _ready (res://Scripts/MainMenu.gd:47)
+       [2] _ready (res://Scripts/Main.gd:29)
+ERROR: Failed to load image. Error 7
+   at: load_from_file (core/io/image.cpp:2787)
+   GDScript backtrace (most recent call first):
+       [0] _build_ui (res://Scripts/MainMenu.gd:67)
+       [1] _ready (res://Scripts/MainMenu.gd:47)
+       [2] _ready (res://Scripts/Main.gd:29)
+[SMOKE] cam=true script=res://Scripts/CameraController3D.gd
+[SMOKE] cam_target=Player1_3D:<CharacterBody3D#69474453449> fov=61.0831489562988 pos=(-7.293567, 2.07951, 11.92242)
+[SMOKE] p1=Player1_3D:<CharacterBody3D#69474453449> iron=true suit=IronManSuit:<Node3D#69591893975>
+[SMOKE] p2_iron=false
+[SMOKE] p2_suit=IronManSuit:<Node3D#75715578113> palette=1 armor=(0.075, 0.27, 0.93, 1.0)
+[SMOKE] shot=aegis_smoke_1_ground 1280x720
+[SMOKE] shot=aegis_smoke_2_front 1280x720
+[SMOKE] state0={ "flying": false, "boost": false, "speed": 0.0, "altitude": 0.05009216815233 }
+[SMOKE] shot=aegis_smoke_3_flight 1280x720
+[SMOKE] shot=aegis_smoke_4_flight_front 1280x720
+[SMOKE] after_launch pos=(-8.0, 0.617506, 8.0) state={ "flying": true, "boost": false, "speed": 0.0, "altitude": 0.61750555038452 }
+[SMOKE] cam_air pos=(-7.254541, 3.208783, 11.92547) fov=61.1838836669922 rot=(-0.22, 0.0, -0.00366)
+[SMOKE] rig_children=1 joints=17 visible=true
+[SMOKE] aim_err_deg=6.60652309969646 cam_yaw=0.09378277164821 pitch=-0.15069739602056 cam_pos=(-7.254541, 3.208783, 11.92547)
+[SMOKE] shoot wpn=0 rot_x=-0.21999999880791->-0.21999999880791 recoil=0.0 pitch=-0.15069739602056 hp2=100.0
+[SMOKE] shoot wpn=1 rot_x=-0.21999999880791->-0.21999999880791 recoil=0.0 pitch=-0.15069739602056 hp2=100.0
+[SMOKE] recoil_settled=0.0 rot_x=-0.21999999880791 pitch=-0.15069739602056
+[SMOKE] melee_ok hp2=100.0
+[SMOKE] arsenal=res://Scripts/WeaponFactory.gd set_controls=true shield=true shield_group=1
+[SMOKE] arsenal dmg pulse=0.0 beam=0.0 chest=0.0 salvo=0.0 flame=0.0 sweep=20.0 shock=0.0 fracture=0.0
+[SMOKE] arsenal dmg melee=0.0 dive_slam=40.0 (waited 0.0s)
+[SMOKE] shield guard=9.0 (expect 9) parry=0.0 (0) riposte=20.0 (20) field_absorbed=3/3 leak=30.0 dodge_iframe=0.0 state={ "field_t": 0.0, "field_cd": 0.0, "charges": 0, "guard": false, "parry_window": 0.0, "invuln": 0.0, "dodge_t": 0.0, "dodge_cd": 0.00333333333333, "absorbs": 3, "parries": 1 }
+[SMOKE] pose A: field + chest
+[SMOKE] shot=aegis_smoke_6_aegis_beam 1280x720
+[SMOKE] shot=aegis_smoke_7_guard_salvo 1280x720
+[SMOKE] shot=aegis_smoke_8_blue_iron_man 1280x720
+[SMOKE] clones_planted=1
+[SMOKE] swapped_to_2d cam_valid=true fov=61.000373840332
+[SMOKE] 2d p1=(-256.0, 318.8833) p2=(256.0, -193.1167) <- 3d p1=(-8.0, 0.9, 8.0) p2=(8.0, 0.9, -8.0)
+[SMOKE] 2d_spawns p1=(-256.0, 256.0) p2=(256.0, -256.0) (3d shadows: (-256.0, 256.0) / (256.0, -256.0))
+[SMOKE] graph2d nodes=138 floor_path=1 shelf_path=6 wallC_path=9
+[SMOKE] 2d_roles armed1=false armed2=true p1_cable=true p2_weapon2d=true
+[SMOKE] 2d aegis dmg pulse3=48.0 (expect 48) beam=24.0 chest=48.0 salvo=48.0 jets=30.0 sweep=0.0 (20) shock=0.0 (22) fracture=0.0 (45) melee=0.0 (8) c4=0.0 (30)
+[SMOKE] shot=aegis_smoke_5_2d 1280x720
+[SMOKE] swapped_to_3d cam_valid=true fov=61.0680770874023 cam_pos=(-7.841077, 2.355553, 11.92238) yaw=-0.14054871973079
+[SMOKE] DONE

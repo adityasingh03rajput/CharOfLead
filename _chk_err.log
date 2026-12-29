@@ -1,0 +1,4 @@
+SCRIPT ERROR: Compile Error: Identifier not found: GameManager
+   at: GDScript::reload (res://Scripts/Main.gd:47)
+ERROR: Failed to load script "res://Scripts/Main.gd" with error "Compilation failed".
+   at: load (modules/gdscript/gdscript_resource_format.cpp:46)

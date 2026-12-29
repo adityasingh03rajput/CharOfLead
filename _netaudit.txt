@@ -1,0 +1,65 @@
+AnimationLayers.gd:120:	var is_local := not (NetworkManager and NetworkManager.is_online) or (_player and _player.is_multiplayer_authority())
+Bomb.gd:107:		if NetworkManager and NetworkManager.is_online:
+Bomb.gd:146:	if NetworkManager and NetworkManager.is_online:
+Bomb.gd:150:@rpc("any_peer", "call_remote", "reliable")
+GameManager.gd:26:	if nm and nm.is_online:
+GameManager.gd:30:@rpc("any_peer", "call_remote", "reliable")
+GameManager.gd:95:	if nm and nm.is_online and not nm.is_host:
+GameManager.gd:111:	if nm and nm.is_online and not nm.is_host:
+GameManager.gd:117:	if nm and nm.is_online:
+GameManager.gd:121:@rpc("any_peer", "call_remote", "reliable")
+GameManager.gd:136:	if nm and nm.is_online and not nm.is_host:
+GameManager.gd:142:	if nm and nm.is_online:
+GameManager.gd:147:@rpc("any_peer", "call_remote", "reliable")
+GameManager.gd:200:	if nm and nm.is_online:
+GameManager.gd:221:@rpc("any_peer", "call_remote", "reliable")
+GameManager.gd:243:	if nm and nm.is_online:
+GameManager.gd:248:@rpc("any_peer", "call_remote", "reliable")
+HeadController.gd:51:	var is_local := not (NetworkManager and NetworkManager.is_online) or (_player and _player.is_multiplayer_authority())
+Main.gd:1543:	if NetworkManager.is_online:
+Main.gd:1548:		if NetworkManager.is_host and not NetworkManager.client_ready_for_sync.is_connected(_on_client_ready_for_sync):
+Main.gd:1560:	if env_3d and not (NetworkManager and NetworkManager.is_online):
+Main.gd:1584:	if NetworkManager and NetworkManager.is_host:
+Main.gd:1597:	if not NetworkManager or not NetworkManager.is_host: return
+Main.gd:1611:		rpc_id(peer_id, "_rpc_sync_full_match_state", is_3d, hp1, hp2, p1_3d_pos, p2_3d_pos, p1_2d_pos, p2_2d_pos)
+Main.gd:1614:@rpc("authority", "call_remote", "reliable")
+Main.gd:1632:	var host_pid   := NetworkManager.local_pid if NetworkManager.is_host else (3 - NetworkManager.local_pid)
+Main.gd:1634:	var client_peer := (NetworkManager.remote_peer_id if NetworkManager.is_host
+MainMenu.gd:404:	var is_host := (_selected_mode == 3)
+MainMenu.gd:409:	if _host_container: _host_container.visible = is_host
+MainMenu.gd:465:			NetworkManager.is_online = false
+MainMenu.gd:471:			NetworkManager.is_online = false
+MainMenu.gd:477:			NetworkManager.is_online = false
+MainMenu.gd:481:			NetworkManager.is_online = true
+MainMenu.gd:490:			NetworkManager.is_online = true
+NetworkManager.gd:13:var is_online:      bool = false
+NetworkManager.gd:14:var is_host:        bool = false
+NetworkManager.gd:50:	is_online = true
+NetworkManager.gd:51:	is_host   = true
+NetworkManager.gd:103:	is_online      = true
+NetworkManager.gd:104:	is_host        = false
+NetworkManager.gd:110:	is_online       = false
+NetworkManager.gd:111:	is_host         = false
+NetworkManager.gd:219:	rpc_id(id, "_rpc_assign_role", 3 - local_pid, GameManager.selected_map)
+NetworkManager.gd:228:	is_online = false
+NetworkManager.gd:236:@rpc("any_peer", "call_remote", "reliable")
+NetworkManager.gd:248:	if not is_online: return
+NetworkManager.gd:249:	if is_host:
+NetworkManager.gd:254:		rpc_id(1, "_rpc_client_ready")
+NetworkManager.gd:257:@rpc("any_peer", "call_remote", "reliable")
+NetworkManager.gd:259:	if is_host:
+NetworkManager.gd:263:			rpc_id(remote_peer_id, "_rpc_start_match")
+NetworkManager.gd:266:@rpc("any_peer", "call_remote", "reliable")
+Player3D.gd:138:@onready var _input_pid: int = 1 if (NetworkManager and NetworkManager.is_online) else player_id
+Player3D.gd:392:	if NetworkManager.is_online and not is_multiplayer_authority():
+Player3D.gd:814:	if NetworkManager and NetworkManager.is_online and NetworkManager.is_game_started:
+Player3D.gd:834:@rpc("any_peer", "unreliable_ordered")
+Player3D.gd:1030:	if NetworkManager and NetworkManager.is_online and not is_multiplayer_authority(): return
+Player3D.gd:1048:		plant_pressed = NetworkManager != null and NetworkManager.is_online
+WallWalkingPlayer2D.gd:126:@onready var _input_pid: int = 1 if (NetworkManager and NetworkManager.is_online) else player_id
+WallWalkingPlayer2D.gd:646:@rpc("any_peer", "unreliable_ordered")
+WallWalkingPlayer2D.gd:660:	if NetworkManager.is_online and not is_multiplayer_authority():
+WallWalkingPlayer2D.gd:813:	if NetworkManager and NetworkManager.is_online and NetworkManager.is_game_started:
+WallWalkingPlayer2D.gd:901:	elif GameManager and GameManager.is_armed(player_id) and (not (NetworkManager and NetworkManager.is_online) or is_multiplayer_authority()):
+WallWalkingPlayer2D.gd:1159:	var is_local := not (NetworkManager and NetworkManager.is_online) or is_multiplayer_authority()
+WeaponFactory.gd:1297:@rpc("any_peer", "call_remote", "reliable")

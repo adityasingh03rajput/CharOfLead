@@ -1,0 +1,477 @@
+{
+ "subs": [
+  {
+   "file": "Scripts/Player3D.gd",
+   "label": "P3D flight-toggle comment",
+   "old": "(human R / AI fighter command)",
+   "new": "(AEGIS: human F / AI fighter command)"
+  },
+  {
+   "file": "Scripts/Player3D.gd",
+   "label": "P3D flight toggle R->F",
+   "old": "var r_down: bool = Input.is_physical_key_pressed(KEY_R)",
+   "new": "var r_down: bool = Input.is_physical_key_pressed(KEY_F)"
+  },
+  {
+   "file": "Scripts/Player3D.gd",
+   "label": "P3D body-hop selector Q->KP_ADD",
+   "old": "if Input.is_physical_key_pressed(KEY_Q):",
+   "new": "if Input.is_physical_key_pressed(KEY_KP_ADD):"
+  },
+  {
+   "file": "Scripts/Player3D.gd",
+   "label": "P3D prone Z (P1) / KP_PERIOD (P2)",
+   "old": "_is_prone = Input.is_key_pressed(KEY_Z)",
+   "new": "_is_prone = Input.is_physical_key_pressed(KEY_BRACKETRIGHT) if _input_pid == 1 else Input.is_physical_key_pressed(KEY_KP_PERIOD)"
+  },
+  {
+   "file": "Scripts/Player3D.gd",
+   "label": "P3D flight comment",
+   "old": "Space = rise, X = sink.",
+   "new": "Space = lift / climb, C or Left Ctrl = descend / land."
+  },
+  {
+   "file": "Scripts/Player3D.gd",
+   "label": "P3D fly sink X->C/Ctrl",
+   "old": "if Input.is_physical_key_pressed(KEY_X):     vy_target = -FLY_SINK",
+   "new": "if Input.is_physical_key_pressed(KEY_C) or Input.is_physical_key_pressed(KEY_CTRL): vy_target = -FLY_SINK"
+  },
+  {
+   "file": "Scripts/Player3D.gd",
+   "label": "P3D run input (P2 -> KP_ENTER)",
+   "old": "Input.is_key_pressed(KEY_SHIFT) if _input_pid == 1 else Input.is_key_pressed(KEY_CTRL)",
+   "new": "Input.is_physical_key_pressed(KEY_SHIFT) if _input_pid == 1 else Input.is_physical_key_pressed(KEY_KP_ENTER)"
+  },
+  {
+   "file": "Scripts/Player3D.gd",
+   "label": "P3D hop label",
+   "old": "HOLD [Q] AND PRESS [1-9] TO HOP",
+   "new": "HOLD [KP +] AND PRESS [1-9] TO HOP"
+  },
+  {
+   "file": "Scripts/WallWalkingPlayer2D.gd",
+   "label": "WW2D bail comment",
+   "old": "# ── E key edge-detect (bail / cancel) ────────────────────────────────",
+   "new": "# ── KP_0 edge-detect (P2 grapple bail / cancel) ──────────────────────"
+  },
+  {
+   "file": "Scripts/WallWalkingPlayer2D.gd",
+   "label": "WW2D bail E->KP_0",
+   "old": "var e_down    := Input.is_key_pressed(KEY_E)",
+   "new": "var e_down    := Input.is_physical_key_pressed(KEY_KP_0)"
+  },
+  {
+   "file": "Scripts/WallWalkingPlayer2D.gd",
+   "label": "WW2D reticle comment",
+   "old": "# ── Ctrl held → WASD steers reticle wall-to-wall ─────────────────────",
+   "new": "# ── KP + held → P2 move keys (KP 8 4 6) steer the grapple reticle ──"
+  },
+  {
+   "file": "Scripts/WallWalkingPlayer2D.gd",
+   "label": "WW2D reticle modifier CTRL->KP_ADD",
+   "old": "var ctrl_held := Input.is_key_pressed(KEY_CTRL)",
+   "new": "var ctrl_held := Input.is_physical_key_pressed(KEY_KP_ADD)"
+  },
+  {
+   "file": "Scripts/WallWalkingPlayer2D.gd",
+   "label": "WW2D run input (P2 -> KP_ENTER)",
+   "old": "Input.is_key_pressed(KEY_SHIFT) if _input_pid == 1 else Input.is_key_pressed(KEY_CTRL)",
+   "new": "Input.is_physical_key_pressed(KEY_SHIFT) if _input_pid == 1 else Input.is_physical_key_pressed(KEY_KP_ENTER)"
+  },
+  {
+   "file": "Scripts/Main.gd",
+   "label": "Main help close hint",
+   "old": "close_hint.text = \"Press Shift + ? again to close\"",
+   "new": "close_hint.text = \"Press H (or Shift + ?) again to close\""
+  },
+  {
+   "label": "P3D crouch Alt->[ / Tab->KP_2",
+   "file": "Scripts/Player3D.gd",
+   "old": "return Input.is_key_pressed(KEY_ALT) if _input_pid == 1 else Input.is_key_pressed(KEY_TAB)",
+   "new": "return Input.is_key_pressed(KEY_BRACKETLEFT) if _input_pid == 1 else Input.is_key_pressed(KEY_KP_2)"
+  },
+  {
+   "label": "Cam3D target cycle V->F1",
+   "file": "Scripts/CameraController3D.gd",
+   "old": "\t\tif event.keycode == KEY_V:\n\t\t\tcycle_target()",
+   "new": "\t\t# CoL-only camera-target cycle on F1 (AEGIS keeps V for flip).\n\t\tif event.keycode == KEY_F1:\n\t\t\tcycle_target()"
+  },
+  {
+   "label": "Cam3D arrow-key steer+aim (AEGIS)",
+   "file": "Scripts/CameraController3D.gd",
+   "old": "\tvar body: CharacterBody3D = target as CharacterBody3D\n\tvar speed: float = body.velocity.length() if body else _node_speed(target)",
+   "new": "\t# AEGIS arrow-key steer + aim (AEGIS: WASD move, arrows steer / aim).\n\tif not _ai_target:\n\t\tvar kx: float = Input.get_axis(\"ui_left\", \"ui_right\")\n\t\tvar ky: float = Input.get_axis(\"ui_up\", \"ui_down\")\n\t\tif absf(kx) > 0.01:\n\t\t\t_yaw -= kx * 2.4 * delta\n\t\t\t_turn = clampf(_turn - kx * turn_roll * 30.0 * delta, -turn_roll_limit, turn_roll_limit)\n\t\t\t_first_frame = false\n\t\tif absf(ky) > 0.01:\n\t\t\t_pitch = clampf(_pitch - ky * 1.6 * delta, -pitch_limit, pitch_limit)\n\t\t\t_first_frame = false\n\tvar body: CharacterBody3D = target as CharacterBody3D\n\tvar speed: float = body.velocity.length() if body else _node_speed(target)"
+  },
+  {
+   "label": "Cam2D doc comment -> F2",
+   "file": "Scripts/CameraController2D.gd",
+   "old": "## Press 'C' to toggle between Full Map Overview and a zoomed-in \"Eye View\" follow camera.",
+   "new": "## Press F2 to toggle between Full Map Overview and a zoomed-in \"Eye View\" follow camera."
+  },
+  {
+   "label": "Bomb detonate G->SEMICOLON",
+   "file": "Scripts/Bomb.gd",
+   "old": "if Input.is_physical_key_pressed(KEY_G):",
+   "new": "if Input.is_physical_key_pressed(KEY_SEMICOLON):"
+  },
+  {
+   "label": "AegisShield dodge side per player",
+   "file": "Scripts/AegisShield.gd",
+   "old": "\t\tvar side: float = Input.get_axis(\"p2_left\", \"p2_right\")",
+   "new": "\t\tvar dodge_pid: int = 2\n\t\tvar dodge_pid_v = _player.get(\"_input_pid\")\n\t\tif dodge_pid_v != null:\n\t\t\tdodge_pid = int(dodge_pid_v)\n\t\tvar side: float = Input.get_axis(\"p%d_left\" % dodge_pid, \"p%d_right\" % dodge_pid)"
+  },
+  {
+   "label": "AERO vars+consts (Player3D)",
+   "file": "Scripts/Player3D.gd",
+   "old": "var _r_prev:      bool = false",
+   "new": "var _r_prev:      bool = false\n\n# ── AEGIS air maneuvers (P1, in flight) — ported from AEGIS aero.js / stunts.js ──\n#   V ............... front flip (somersault); on foot it launches into flight\n#   A / D + V ....... corkscrew (barrel roll that shifts the flight path sideways)\n#   U ............... vertical loop (full circle, levels out)\n#   Z ............... reversal (180° turn, 1 s lockout shared with dash)\n#   B ............... air dash (0.29 s burst)\n#   Alt (hold) ...... drift (air brake / slidey banked turns)\nconst AERO_DASH_SPEED  := 52.0\nconst AERO_FLIP_LIFT   := 5.0\nconst AERO_CORK_SIDE   := 3.5\nconst AERO_CORK_WAVE   := 0.36\nconst AERO_CORK_LIFT   := 0.7\nconst AERO_REV_LIFT    := 7.5\nvar _lean_x:      float   = 0.0\nvar _roll_z:      float   = 0.0\nvar _mv_mode:     String  = \"\"\nvar _mv_t:        float   = 0.0\nvar _mv_span:     float   = 0.0\nvar _mv_side:     int     = 1\nvar _mv_radius:   float   = 0.0\nvar _mv_travel:   float   = 0.0\nvar _mv_axis:     Vector3 = Vector3.ZERO\nvar _mv_right:    Vector3 = Vector3.ZERO\nvar _mv_dash:     Vector3 = Vector3.ZERO\nvar _mv_a:        float   = 0.0\nvar _mv_delay:    float   = 0.0\nvar _mv_ang:      float   = 0.0\nvar _mv_drift:    float   = 0.0\nvar _mv_pitch:    float   = 0.0\nvar _mv_roll:     float   = 0.0\nvar _mv_v_prev:   bool    = false\nvar _mv_u_prev:   bool    = false\nvar _mv_z_prev:   bool    = false\nvar _mv_b_prev:   bool    = false"
+  },
+  {
+   "label": "AERO call site (Player3D)",
+   "file": "Scripts/Player3D.gd",
+   "old": "\t# ── Firing ────────────────────────────────────────────────────────────────\n\t# Human triggers are consumed inside WeaponFactory.tick() via set_controls().",
+   "new": "\t# ── AEGIS air maneuvers (P1 / Iron Man, human): V flip · A/D+V corkscrew · U loop · Z reversal · B dash · Alt drift ──\n\tif _is_iron_man and not is_ai and not _is_dead and not _has_won:\n\t\t_aero_update(delta, target_vel, on_floor)\n\n\t# ── Firing ────────────────────────────────────────────────────────────────\n\t# Human triggers are consumed inside WeaponFactory.tick() via set_controls()."
+  },
+  {
+   "label": "AERO rig visuals (Player3D lean)",
+   "file": "Scripts/Player3D.gd",
+   "old": "\t\t_rig().rotation.x = lerp_angle(_rig().rotation.x, lean_target, 6.0 * delta)",
+   "new": "\t\t_lean_x = lerp_angle(_lean_x, lean_target, 6.0 * delta)\n\t\t_roll_z = lerp_angle(_roll_z, _mv_roll - _mv_drift * 0.42, minf(1.0, 14.0 * delta))\n\t\t_rig().rotation = Vector3(_lean_x + _mv_pitch, _rig().rotation.y, _roll_z)"
+  },
+  {
+   "label": "AERO update fn (Player3D)",
+   "file": "Scripts/Player3D.gd",
+   "old": "func _get_run_input() -> bool:",
+   "new": "# ====================================================================\n# AEGIS AIR MANEUVERS (P1 / Iron Man) — ported from AEGIS aero.js + stunts.js\n# ====================================================================\nfunc _aero_update(delta: float, dest: Vector3, on_floor: bool) -> void:\n\tvar v_key: bool = Input.is_physical_key_pressed(KEY_V)\n\tvar u_key: bool = Input.is_physical_key_pressed(KEY_U)\n\tvar z_key: bool = Input.is_physical_key_pressed(KEY_Z)\n\tvar b_key: bool = Input.is_physical_key_pressed(KEY_B)\n\tvar v_tap: bool = v_key and not _mv_v_prev\n\tvar u_tap: bool = u_key and not _mv_u_prev\n\tvar z_tap: bool = z_key and not _mv_z_prev\n\tvar b_tap: bool = b_key and not _mv_b_prev\n\t_mv_v_prev = v_key\n\t_mv_u_prev = u_key\n\t_mv_z_prev = z_key\n\t_mv_b_prev = b_key\n\t_mv_delay = maxf(0.0, _mv_delay - delta)\n\tif not _flying and _mv_mode != \"flip\":\n\t\t_mv_mode = \"\"\n\t\t_mv_pitch = 0.0\n\t\t_mv_roll = 0.0\n\t\t_mv_drift = 0.0\n\tvar side_in: int = 0\n\tif Input.is_action_pressed(_act_left): side_in = -1\n\telif Input.is_action_pressed(_act_right): side_in = 1\n\tvar heading: Vector3 = Vector3(-sin(_visual_yaw), 0.0, -cos(_visual_yaw))\n\tvar right_v: Vector3 = Vector3(cos(_visual_yaw), 0.0, -sin(_visual_yaw))\n\tvar speed_xz: float = Vector2(velocity.x, velocity.z).length()\n\t# ── start a maneuver ──────────────────────────────────────────────\n\tif _mv_mode == \"\":\n\t\tif v_tap:\n\t\t\tif not _flying:\n\t\t\t\t_set_flying(true, on_floor)\n\t\t\tif side_in != 0:\n\t\t\t\t_mv_mode = \"cork\"\n\t\t\t\t_mv_side = side_in\n\t\t\t\t_mv_travel = clampf(speed_xz, FLY_SPEED * 0.6, FLY_BOOST_SPEED)\n\t\t\t\t_mv_span = 0.984\n\t\t\t\t_mv_t = 0.0\n\t\t\t\t_mv_a = 0.0\n\t\t\t\t_mv_axis = heading\n\t\t\t\t_mv_right = right_v\n\t\t\telse:\n\t\t\t\t_mv_mode = \"flip\"\n\t\t\t\t_mv_span = 0.81\n\t\t\t\t_mv_t = 0.0\n\t\t\t\tif global_position.y < 1.6:\n\t\t\t\t\tvelocity.y = maxf(velocity.y, 5.0)\n\t\telif _flying and not on_floor and u_tap:\n\t\t\tvar rr: float = clampf(speed_xz * 0.371, 2.6, 6.4)\n\t\t\tif global_position.y + rr * 2.0 <= FLY_MAX_ALTITUDE - 0.5:\n\t\t\t\t_mv_radius = rr\n\t\t\t\t_mv_mode = \"loop\"\n\t\t\t\t_mv_span = 2.44\n\t\t\t\t_mv_t = 0.0\n\t\t\t\t_mv_a = 0.0\n\t\t\t\t_mv_axis = heading\n\t\telif _flying and z_tap and _mv_delay <= 0.0:\n\t\t\t_mv_mode = \"reverse\"\n\t\t\t_mv_span = 0.73\n\t\t\t_mv_t = 0.0\n\t\t\t_mv_ang = 0.0\n\t\t\t_mv_delay = 0.99\n\t\telif _flying and b_tap and _mv_delay <= 0.0:\n\t\t\t_mv_mode = \"dash\"\n\t\t\t_mv_span = 0.29\n\t\t\t_mv_t = 0.0\n\t\t\t_mv_dash = heading\n\t\t\t_mv_delay = 1.09\n\t# ── advance / drive velocity ─────────────────────────────────────\n\tif _mv_mode != \"\":\n\t\t_mv_t += delta\n\t\tvar u: float = clampf(_mv_t / _mv_span, 0.0, 1.0)\n\t\tvar sm: float = u * u * (3.0 - 2.0 * u)\n\t\tvar dts: float = maxf(delta, 0.0001)\n\t\tif _mv_mode == \"dash\":\n\t\t\tvelocity = velocity.lerp(_mv_dash * AERO_DASH_SPEED, 1.0 - exp(-delta * 26.0))\n\t\telif _mv_mode == \"flip\":\n\t\t\t_mv_pitch = -TAU * sm\n\t\t\tvelocity.y += (AERO_FLIP_LIFT * sin(u * TAU) - velocity.y) * (1.0 - exp(-delta * 12.0))\n\t\t\tvelocity.x += (dest.x - velocity.x) * delta * 2.0\n\t\t\tvelocity.z += (dest.z - velocity.z) * delta * 2.0\n\t\telif _mv_mode == \"cork\":\n\t\t\tvar e0: float = _mv_a * _mv_a * (3.0 - 2.0 * _mv_a)\n\t\t\tvar th0: float = TAU * e0\n\t\t\tvar th1: float = TAU * sm\n\t\t\tvar dx: float = float(_mv_side) * (AERO_CORK_SIDE * (sm - e0) + AERO_CORK_WAVE * (sin(th1) - sin(th0)))\n\t\t\tvelocity = _mv_axis * _mv_travel + _mv_right * (dx / dts)\n\t\t\tvelocity.y = AERO_CORK_LIFT * (cos(th0) - cos(th1)) / dts\n\t\t\t_mv_roll = -th1 * float(_mv_side)\n\t\t\t_mv_a = u\n\t\telif _mv_mode == \"loop\":\n\t\t\tvar a0: float = _mv_a\n\t\t\tvar r_dt: float = _mv_radius / dts\n\t\t\tvar la: float = TAU * a0\n\t\t\tvar lb: float = TAU * u\n\t\t\tvar extra: float = maxf(0.0, delta - (u - a0) * _mv_span)\n\t\t\tvelocity = _mv_axis * (r_dt * (sin(lb) - sin(la)) + TAU * r_dt * extra / _mv_span)\n\t\t\tvelocity.y = r_dt * (cos(la) - cos(lb))\n\t\t\t_mv_pitch = TAU * u\n\t\t\t_mv_a = u\n\t\telif _mv_mode == \"reverse\":\n\t\t\tvelocity.x *= exp(-delta * 5.2)\n\t\t\tvelocity.z *= exp(-delta * 5.2)\n\t\t\tvelocity.y = AERO_REV_LIFT * sin(PI * u)\n\t\t\tif u > 0.6:\n\t\t\t\tvelocity.x += (dest.x - velocity.x) * (1.0 - exp(-delta * 5.0))\n\t\t\t\tvelocity.z += (dest.z - velocity.z) * (1.0 - exp(-delta * 5.0))\n\t\t\t_mv_pitch = TAU * sm\n\t\t\tvar ang: float = PI * sm\n\t\t\tvar da: float = ang - _mv_ang\n\t\t\t_mv_ang = ang\n\t\t\t_visual_yaw += da\n\t\t\tvar cam := get_viewport().get_camera_3d()\n\t\t\tif cam and cam.has_method(\"add_yaw\"):\n\t\t\t\tcam.call(\"add_yaw\", da)\n\t\tif u >= 1.0:\n\t\t\t_mv_mode = \"\"\n\t\t\t_mv_pitch = 0.0\n\t\t\t_mv_roll = 0.0\n\t\t\t_mv_a = 0.0\n\t# ── drift (hold Alt in flight): air brake / slidey banked turn ────\n\tvar want_drift: bool = _flying and _mv_mode == \"\" and _mv_delay <= 0.0 \\\n\t\tand Input.is_physical_key_pressed(KEY_ALT) and speed_xz > 4.0\n\t_mv_drift += ((1.0 if want_drift else 0.0) - _mv_drift) * (1.0 - exp(-delta * 11.0))\n\tif _mv_drift > 0.09 and _mv_mode == \"\" and not _boosting:\n\t\tvar k_d: float = exp(-delta * 0.61)\n\t\tvelocity.x = velocity.x * k_d + dest.x * delta * 0.41\n\t\tvelocity.z = velocity.z * k_d + dest.z * delta * 0.41\n\n\nfunc _get_run_input() -> bool:"
+  },
+  {
+   "label": "Cam3D add_yaw (AEGIS reversal)",
+   "file": "Scripts/CameraController3D.gd",
+   "old": "func get_yaw() -> float:\n\treturn _yaw",
+   "new": "func add_yaw(d: float) -> void:\n\t# AEGIS reversal: swing the chase camera around with the suit's 180° turn.\n\t_yaw = wrapf(_yaw + d, -PI, PI)\n\t_first_frame = false\n\n\nfunc get_yaw() -> float:\n\treturn _yaw"
+  },
+  {
+   "label": "AERO probe hook (Main)",
+   "file": "Scripts/Main.gd",
+   "old": "\tif \"--probe-2d\" in OS.get_cmdline_user_args() or \"--probe-2d\" in OS.get_cmdline_args():\n\t\t_run_2d_probe()",
+   "new": "\tif \"--probe-2d\" in OS.get_cmdline_user_args() or \"--probe-2d\" in OS.get_cmdline_args():\n\t\t_run_2d_probe()\n\n\tif \"--aero-probe\" in OS.get_cmdline_user_args() or \"--aero-probe\" in OS.get_cmdline_args():\n\t\t_run_aero_probe()"
+  },
+  {
+   "label": "AERO probe impl (Main)",
+   "file": "Scripts/Main.gd",
+   "old": "func _run_aegis_smoke() -> void:",
+   "new": "## --aero-probe: regression probe for the AEGIS air maneuvers (P1 / Iron Man).\n## Drives the physical keys (V flip, D+V corkscrew, U loop, Z reversal, B dash, Alt drift)\n## and logs mode / velocity / rig pose / camera yaw so the port stays honest.\nfunc _aero_key(code: int, down: bool) -> void:\n\tvar ev := InputEventKey.new()\n\tev.keycode = code\n\tev.physical_keycode = code\n\tev.pressed = down\n\tInput.parse_input_event(ev)\n\n\nfunc _run_aero_probe() -> void:\n\tawait get_tree().create_timer(0.2).timeout\n\t_start_game()\n\tawait get_tree().create_timer(0.45).timeout\n\tif GameManager.timer:\n\t\tGameManager.timer.stop()\n\tvar wt = GameManager.get(\"_warning_timer\")\n\tif wt:\n\t\twt.stop()\n\tif p2_3d:\n\t\tp2_3d.set_physics_process(false)\n\tvar p1 = p1_3d\n\tvar cam = env_3d.get_node_or_null(\"Camera3D\")\n\tp1.call(\"reset_state\", P1_3D_SPAWN)\n\tp1.global_position = Vector3(P1_3D_SPAWN.x, 14.0, P1_3D_SPAWN.z)\n\tp1.call(\"_set_flying\", true, false)\n\tawait get_tree().create_timer(0.3).timeout\n\tvar rig = p1.call(\"_rig\")\n\t# 1) V — front flip\n\t_aero_key(KEY_V, true)\n\tawait get_tree().create_timer(0.08).timeout\n\t_aero_key(KEY_V, false)\n\tawait get_tree().create_timer(0.28).timeout\n\t_slog(\"[AERO] flip mode=%s pitch=%.2f roll=%.2f vy=%.2f rig_x=%.2f rig_z=%.2f\" % [str(p1.get(\"_mv_mode\")), float(p1.get(\"_mv_pitch\")), float(p1.get(\"_mv_roll\")), p1.velocity.y, (rig.rotation.x if rig else 0.0), (rig.rotation.z if rig else 0.0)])\n\tawait get_tree().create_timer(0.75).timeout\n\t_slog(\"[AERO] flip_end mode=%s pitch=%.2f rig_x=%.2f\" % [str(p1.get(\"_mv_mode\")), float(p1.get(\"_mv_pitch\")), (rig.rotation.x if rig else 0.0)])\n\t# 2) D + V — corkscrew\n\tvar cx0: float = p1.global_position.x\n\tvar cy0: float = p1.global_position.y\n\t_aero_key(KEY_D, true)\n\tawait get_tree().create_timer(0.06).timeout\n\t_aero_key(KEY_V, true)\n\tawait get_tree().create_timer(0.08).timeout\n\t_aero_key(KEY_V, false)\n\tawait get_tree().create_timer(0.42).timeout\n\t_slog(\"[AERO] cork mode=%s roll=%.2f roll_rig=%.2f roll_s=%.2f dx=%.2f dy=%.2f v=%.2f\" % [str(p1.get(\"_mv_mode\")), float(p1.get(\"_mv_roll\")), (rig.rotation.z if rig else 0.0), float(p1.get(\"_roll_z\")), p1.global_position.x - cx0, p1.global_position.y - cy0, p1.velocity.length()])\n\tawait get_tree().create_timer(0.6).timeout\n\t_aero_key(KEY_D, false)\n\t_slog(\"[AERO] cork_end mode=%s dx=%.2f\" % [str(p1.get(\"_mv_mode\")), p1.global_position.x - cx0])\n\t# 3) U — vertical loop\n\tawait get_tree().create_timer(0.3).timeout\n\tvar ly0: float = p1.global_position.y\n\t_aero_key(KEY_U, true)\n\tawait get_tree().create_timer(0.08).timeout\n\t_aero_key(KEY_U, false)\n\tawait get_tree().create_timer(1.14).timeout\n\t_slog(\"[AERO] loop apex mode=%s dy=%.2f radius=%.2f rig_x=%.2f roll_s=%.2f rig_z=%.2f\" % [str(p1.get(\"_mv_mode\")), p1.global_position.y - ly0, float(p1.get(\"_mv_radius\")), (rig.rotation.x if rig else 0.0), float(p1.get(\"_roll_z\")), (rig.rotation.z if rig else 0.0)])\n\tawait get_tree().create_timer(1.45).timeout\n\t_slog(\"[AERO] loop_end mode=%s dy=%.2f rig_x=%.2f rig_z=%.2f roll=%.2f\" % [str(p1.get(\"_mv_mode\")), p1.global_position.y - ly0, (rig.rotation.x if rig else 0.0), (rig.rotation.z if rig else 0.0), float(p1.get(\"_mv_roll\"))])\n\t# 4) Z — reversal (camera + suit swing 180°)\n\tvar yaw0: float = float(cam.call(\"get_yaw\")) if cam else 0.0\n\tvar vyaw0: float = float(p1.get(\"_visual_yaw\"))\n\t_aero_key(KEY_Z, true)\n\tawait get_tree().create_timer(0.08).timeout\n\t_aero_key(KEY_Z, false)\n\tawait get_tree().create_timer(0.2).timeout\n\t_slog(\"[AERO] rev_mid mode=%s pitch=%.2f\" % [str(p1.get(\"_mv_mode\")), float(p1.get(\"_mv_pitch\"))])\n\tawait get_tree().create_timer(0.62).timeout\n\t_slog(\"[AERO] rev_end mode=%s dyaw=%.2f dvis=%.2f delay=%.2f\" % [str(p1.get(\"_mv_mode\")), wrapf((float(cam.call(\"get_yaw\")) if cam else 0.0) - yaw0, -PI, PI), wrapf(float(p1.get(\"_visual_yaw\")) - vyaw0, -PI, PI), float(p1.get(\"_mv_delay\"))])\n\t# 5) B — air dash (blocked during the reversal lockout, then fires)\n\tawait get_tree().create_timer(0.5).timeout\n\tvar dp0: Vector3 = p1.global_position\n\t_aero_key(KEY_B, true)\n\tawait get_tree().create_timer(0.08).timeout\n\t_aero_key(KEY_B, false)\n\tawait get_tree().create_timer(0.14).timeout\n\t_slog(\"[AERO] dash mode=%s speed=%.2f\" % [str(p1.get(\"_mv_mode\")), p1.velocity.length()])\n\tawait get_tree().create_timer(0.5).timeout\n\t_slog(\"[AERO] dash_end mode=%s dist=%.2f delay=%.2f\" % [str(p1.get(\"_mv_mode\")), p1.global_position.distance_to(dp0), float(p1.get(\"_mv_delay\"))])\n\t# 6) Alt (hold) — drift air brake\n\tawait get_tree().create_timer(0.6).timeout\n\tvar sp0: float = Vector2(p1.velocity.x, p1.velocity.z).length()\n\t_aero_key(KEY_ALT, true)\n\tawait get_tree().create_timer(0.7).timeout\n\t_slog(\"[AERO] drift drift=%.2f speed=%.2f (from %.2f) rig_x=%.2f rig_z=%.2f\" % [float(p1.get(\"_mv_drift\")), Vector2(p1.velocity.x, p1.velocity.z).length(), sp0, (rig.rotation.x if rig else 0.0), (rig.rotation.z if rig else 0.0)])\n\t_aero_key(KEY_ALT, false)\n\tawait get_tree().create_timer(0.4).timeout\n\t_slog(\"[AERO] drift_end drift=%.2f\" % [float(p1.get(\"_mv_drift\"))])\n\t# 7) V on foot → launches into flight\n\tp1.call(\"_set_flying\", false)\n\tp1.global_position = Vector3(P1_3D_SPAWN.x, 0.95, P1_3D_SPAWN.z)\n\tp1.velocity = Vector3.ZERO\n\tawait get_tree().create_timer(0.6).timeout\n\t_slog(\"[AERO] on_foot flying=%s on_floor=%s\" % [str(p1.call(\"is_flying\")), str(p1.is_on_floor())])\n\t_aero_key(KEY_V, true)\n\tawait get_tree().create_timer(0.08).timeout\n\t_aero_key(KEY_V, false)\n\tawait get_tree().create_timer(0.22).timeout\n\t_slog(\"[AERO] ground_flip flying=%s mode=%s y=%.2f vy=%.2f\" % [str(p1.call(\"is_flying\")), str(p1.get(\"_mv_mode\")), p1.global_position.y, p1.velocity.y])\n\tawait get_tree().create_timer(0.9).timeout\n\t_slog(\"[AERO] DONE\")\n\t_dump_smoke()\n\tget_tree().quit()\n\n\nfunc _run_aegis_smoke() -> void:"
+  }
+ ],
+ "blocks": [
+  {
+   "file": "Scripts/Player3D.gd",
+   "label": "P3D shield keys (AEGIS P1 / numpad P2)",
+   "start": "# P2 shield controls (3D): K hold guard",
+   "end": "_f5_prev = f5_down",
+   "lines": [
+    "# AEGIS shield keys (3D) — P1 (Iron Man): K guard / L dodge (S + L back roll) / 5 Aegis Field",
+    "#                              P2 (Blue): KP_DIVIDE guard / KP_MULTIPLY dodge (KP 5 + roll) / KP_SUBTRACT field",
+    "var k_guard: int = KEY_K if _input_pid == 1 else KEY_KP_DIVIDE",
+    "var k_dodge: int = KEY_L if _input_pid == 1 else KEY_KP_MULTIPLY",
+    "var k_field: int = KEY_5 if _input_pid == 1 else KEY_KP_SUBTRACT",
+    "var k_down: bool = Input.is_physical_key_pressed(k_guard)",
+    "_shield.call(\"set_guard\", k_down)",
+    "var l_down: bool = Input.is_physical_key_pressed(k_dodge)",
+    "if l_down and not _l_prev:",
+    "\t_shield.call(\"try_dodge\", Input.is_physical_key_pressed(KEY_S) if _input_pid == 1 else Input.is_physical_key_pressed(KEY_KP_5))",
+    "_l_prev = l_down",
+    "var f5_down: bool = Input.is_physical_key_pressed(k_field)",
+    "if f5_down and not _f5_prev:",
+    "\t_shield.call(\"try_field\")",
+    "_f5_prev = f5_down"
+   ]
+  },
+  {
+   "file": "Scripts/Player3D.gd",
+   "label": "P3D Ant-Man block P2-only + numpad keys",
+   "start": "if not _is_dead and ai_controller == null and GameManager and GameManager.is_3d_mode \\",
+   "end": "_ant_prev[\"g\"] = ga",
+   "lines": [
+    "if player_id == 2 and not _is_dead and ai_controller == null and GameManager and GameManager.is_3d_mode \\",
+    "\t\tand not GameManager.is_armed(2) and not bool(_ant.get(\"manual_controls\")):",
+    "\t# Ant-Man controls (P2 / Blue ONLY, 3D): KP 7 shrink toggle, KP 9 giant toggle, KP 0 Pym Stomp.",
+    "\t# . / KP 3 (melee_pressed below) is the embiggened punch. P1's keys are never read here.",
+    "\tvar ra: bool = Input.is_physical_key_pressed(KEY_KP_7)",
+    "\tif ra and not bool(_ant_prev.get(\"r\", false)):",
+    "\t\t_ant.call(\"toggle_shrink\")",
+    "\t_ant_prev[\"r\"] = ra",
+    "\tvar ta: bool = Input.is_physical_key_pressed(KEY_KP_9)",
+    "\tif ta and not bool(_ant_prev.get(\"t\", false)):",
+    "\t\t_ant.call(\"toggle_giant\")",
+    "\t_ant_prev[\"t\"] = ta",
+    "\tvar ga: bool = Input.is_physical_key_pressed(KEY_KP_0)",
+    "\tif ga and not bool(_ant_prev.get(\"g\", false)):",
+    "\t\t_ant.call(\"try_stomp\")",
+    "\t_ant_prev[\"g\"] = ga"
+   ]
+  },
+  {
+   "file": "Scripts/Player3D.gd",
+   "label": "P3D AEGIS kit press gating (KP_ADD hop mod)",
+   "start": "var press := \"\"",
+   "end": "_atk_prev[kc] = down",
+   "lines": [
+    "var press := \"\"",
+    "# P2 holds KP_ADD to pick a body-hop number: the number row is then Blue's, never a P1 trigger.",
+    "var hop_mod: bool = Input.is_physical_key_pressed(KEY_KP_ADD)",
+    "for pair in [[KEY_1, \"chest\"], [KEY_2, \"salvo\"], [KEY_4, \"sweep\"],",
+    "\t\t[KEY_Q, \"shock\"], [KEY_X, \"fracture\"], [KEY_E, \"slam\"], [KEY_T, \"bomb\"]]:",
+    "\tvar kc: int = int(pair[0])",
+    "\tvar down: bool = Input.is_physical_key_pressed(kc) and not hop_mod",
+    "\tif down and not bool(_atk_prev.get(kc, false)):",
+    "\t\tpress = String(pair[1])",
+    "\t_atk_prev[kc] = down"
+   ]
+  },
+  {
+   "file": "Scripts/Player3D.gd",
+   "label": "P3D melee F->J (P1) / drop M (P2)",
+   "start": "var melee_pressed := Input.is_physical_key_pressed(KEY_F) if _input_pid == 1 else (",
+   "end": "Input.is_physical_key_pressed(KEY_M))",
+   "lines": [
+    "var melee_pressed := Input.is_physical_key_pressed(KEY_J) if _input_pid == 1 else (",
+    "\tInput.is_action_just_pressed(_act_fire) or",
+    "\tInput.is_physical_key_pressed(KEY_KP_3))"
+   ]
+  },
+  {
+   "file": "Scripts/WeaponFactory2D.gd",
+   "label": "WF2D 2D press keys (J melee, KP_ADD gate)",
+   "start": "var p: String = \"\"",
+   "end": "p = \"melee\"",
+   "lines": [
+    "var p: String = \"\"",
+    "var hop_mod: bool = Input.is_physical_key_pressed(KEY_KP_ADD)",
+    "if Input.is_physical_key_pressed(KEY_1) and not hop_mod:",
+    "\tp = \"chest\"",
+    "elif Input.is_physical_key_pressed(KEY_2) and not hop_mod:",
+    "\tp = \"salvo\"",
+    "elif Input.is_physical_key_pressed(KEY_4) and not hop_mod:",
+    "\tp = \"sweep\"",
+    "elif Input.is_physical_key_pressed(KEY_Q):",
+    "\tp = \"shock\"",
+    "elif Input.is_physical_key_pressed(KEY_X):",
+    "\tp = \"fracture\"",
+    "elif Input.is_physical_key_pressed(KEY_E):",
+    "\tp = \"slam\"",
+    "elif Input.is_physical_key_pressed(KEY_T):",
+    "\tp = \"bomb\"",
+    "elif Input.is_physical_key_pressed(KEY_SEMICOLON):",
+    "\tp = \"detonate\"",
+    "elif Input.is_physical_key_pressed(KEY_J):",
+    "\tp = \"melee\""
+   ]
+  },
+  {
+   "file": "Scripts/HUD.gd",
+   "label": "HUD H manual + M mute",
+   "start": "# Shift + ? (which is Shift + /) to toggle help",
+   "end": "toggle_help()",
+   "lines": [
+    "# AEGIS manual: H toggles the controls help (Shift + ? still works). M mutes game sound.",
+    "if event is InputEventKey and event.pressed and not event.echo:",
+    "\tif event.keycode == KEY_H or (event.keycode == KEY_SLASH and event.shift_pressed):",
+    "\t\ttoggle_help()",
+    "\telif event.keycode == KEY_M:",
+    "\t\tAudioServer.set_bus_mute(0, not AudioServer.is_bus_mute(0))"
+   ]
+  },
+  {
+   "file": "Scripts/Main.gd",
+   "label": "Main help overlay P1 (AEGIS)",
+   "start": "_add_help_line(content, \"WASD / Space / Shift\", \"Move / Jump / Run + Flight Boost\")",
+   "end": "_add_help_line(content, \"Ctrl+WASD / E (2D)\"",
+   "lines": [
+    "_add_help_line(content, \"W A S D  /  Mouse\", \"Move  /  Steer + Aim   —   AEGIS layout\")",
+    "_add_help_line(content, \"Space (tap / hold)\", \"Lift off  /  Climb  (fly up)\")",
+    "_add_help_line(content, \"C  /  Left Ctrl\", \"Descend  /  Land  (fly down)\")",
+    "_add_help_line(content, \"Shift\", \"Sprint  /  Flight Boost  (hold to boost + roll)\")",
+    "_add_help_line(content, \"F\", \"Toggle Repulsor Flight  (cut the jets = free-fall)\")",
+    "_add_help_line(content, \"V\", \"FRONT FLIP — somersault (on foot: launches into flight)\")",
+    "_add_help_line(content, \"A / D + V\", \"CORKSCREW — barrel roll that shifts your flight path sideways\")",
+    "_add_help_line(content, \"U\", \"VERTICAL LOOP — full circle, levels out (needs headroom)\")",
+    "_add_help_line(content, \"Z  /  B\", \"REVERSAL (turn 180° and fly back)  /  AIR DASH (1.1 s lockout)\")",
+    "_add_help_line(content, \"Alt (hold)\", \"DRIFT — air brake / slidey banked turns\")",
+    "_add_help_line(content, \"LMB / RMB (hold)\", \"Palm Repulsor pulses / Twin Repulsor Beam (+ Aim Zoom)\")",
+    "_add_help_line(content, \"1 / 2\", \"Core Burst (chest beam) / Shoulder Salvo (6 rockets)\")",
+    "_add_help_line(content, \"3 (hold) / 4\", \"Fire Jets (flamethrower) / Solar Sweep (twin arm beams)\")",
+    "_add_help_line(content, \"5\", \"AEGIS FIELD — absorbs 3 attacks in 3.2 s (9 s recharge)\")",
+    "_add_help_line(content, \"Q / X\", \"Shock Wave (6.5 m burst) / Fracture (long-range blast)\")",
+    "_add_help_line(content, \"E (flying) / Shift ram\", \"Dive Slam (62 m/s dive) / Boost Ram\")",
+    "_add_help_line(content, \"J  (+W = Uppercut)\", \"Melee combo Jab-Cross-Kick   ·   2D: J / LMB = Palm Repulsor fire\")",
+    "_add_help_line(content, \"K (hold) / L / S+L\", \"AEGIS Guard + parry / Evade dash / Back Roll\")",
+    "_add_help_line(content, \"T  /  ;\", \"Throw C4 Sticky Bomb  /  Detonate it\")",
+    "_add_help_line(content, \"[  /  ]  /  H\", \"Crouch  /  Prone  /  Open this manual   (Alt · Z are AEGIS keys)\" )"
+   ]
+  },
+  {
+   "file": "Scripts/Main.gd",
+   "label": "Main help overlay P2 (numpad)",
+   "start": "_add_help_line(content, \"Arrows / RCtrl / RShift / Tab\", \"Move / Jump / Run / Crouch\")",
+   "end": "_add_help_line(content, \"C (2D)\", \"Switch 2D Camera View\")",
+   "lines": [
+    "_add_help_line(content, \"KP 8 / 5 / 4 / 6\", \"Move  (KP 8 up · KP 5 down · KP 4 left · KP 6 right)\")",
+    "_add_help_line(content, \".  /  /\", \"Punch (Embiggen)  ·  2D: . = Grapple  /  Jump\")",
+    "_add_help_line(content, \"KP Enter (hold) / KP 2\", \"Run  /  Crouch\")",
+    "_add_help_line(content, \"KP . (numpad)\", \"Prone\")",
+    "_add_help_line(content, \"KP /  (hold)\", \"AEGIS Guard — blocks 82% of frontal damage (auto-faces attacker)\")",
+    "_add_help_line(content, \"KP /  (tap on impact)\", \"PERFECT GUARD parry — negates hit + riposte shockwave, 0.53 s invuln\")",
+    "_add_help_line(content, \"KP -  (subtract)\", \"AEGIS FIELD — absorbs 3 attacks in 3.2 s (9 s recharge)\")",
+    "_add_help_line(content, \"KP *  (multiply)\", \"Evade dash (invulnerability frames)\")",
+    "_add_help_line(content, \"KP 5 + KP *\", \"Back Roll (invulnerability frames)\")",
+    "_add_help_line(content, \"KP 0 (2D grapple)\", \"Release / bail grapple   ·   hold KP + = steer the grapple reticle\")",
+    "_add_help_line(content, \"KP 7 (3D)\", \"ANT-MAN SHRINK toggle (0.24x) — tiny, fast, takes 42% damage\")",
+    "_add_help_line(content, \"KP 9 (3D)\", \"ANT-MAN GIANT toggle (2.7x) — armoured (62%), slow, heavy hits\")",
+    "_add_help_line(content, \"KP 0 (3D)\", \"Pym Stomp — shockwave 1.5 m 8 / 2.6 m 15 / 4.8 m 34 dmg\")",
+    "_add_help_line(content, \"KP 3 / . (3D)\", \"Embiggen Punch — 6 / 12 / 32 dmg by size + knockback\")",
+    "_add_help_line(content, \"LMB (3D)\", \"Plant Clone at Crosshair (then hold KP + and press 1-9 to hop that body)\")",
+    "_add_help_line(content, \"LMB / J / 1-4 (2D)\", \"AEGIS 2D kit: Palm Repulsor · Twin Beam · Core Burst · Salvo · Fire Jets · Solar Sweep\")",
+    "_add_help_line(content, \"Q / X / E / T / ; (2D)\", \"Shock Wave · Fracture · Dive Slam · Throw C4 / Detonate\")",
+    "_add_help_line(content, \"F2 (2D)\", \"Switch 2D Camera View\")"
+   ]
+  },
+  {
+   "file": "Scripts/Main.gd",
+   "label": "Main help overlay GENERAL",
+   "start": "_add_help_line(content, \"Shift + ?\", \"Toggle This Help\")",
+   "end": "_add_help_line(content, \"P\", \"Force Dimension Swap\")",
+   "lines": [
+    "_add_help_line(content, \"H  /  Shift + ?\", \"Toggle This Manual\")",
+    "_add_help_line(content, \"M\", \"Mute / Unmute Game Sound\")",
+    "_add_help_line(content, \"Ctrl + R\", \"Restart Game\")",
+    "_add_help_line(content, \"Mouse\", \"AEGIS Shoulder Camera Look\")",
+    "_add_help_line(content, \"Arrows  /  Mouse\", \"Steer + Aim the AEGIS camera (arrow keys = keyboard look)\")",
+    "_add_help_line(content, \"F1\", \"Switch Camera Target (P1 ↔ P2)\")",
+    "_add_help_line(content, \"F8\", \"Force Dimension Swap (debug)\")"
+   ]
+  },
+  {
+   "file": "Scripts/Main.gd",
+   "label": "Main help panel full-rect (fits longer key list)",
+   "start": "panel.set_anchors_preset(Control.PRESET_CENTER)",
+   "end": "panel.mouse_filter = Control.MOUSE_FILTER_STOP",
+   "lines": [
+    "panel.set_anchors_preset(Control.PRESET_FULL_RECT)",
+    "panel.offset_left = 60.0",
+    "panel.offset_top = 14.0",
+    "panel.offset_right = -60.0",
+    "panel.offset_bottom = -14.0",
+    "panel.mouse_filter = Control.MOUSE_FILTER_STOP"
+   ]
+  },
+  {
+   "file": "Scripts/Main.gd",
+   "label": "Main help overlay scroll container",
+   "start": "var vbox := VBoxContainer.new()",
+   "end": "panel.add_child(vbox)",
+   "lines": [
+    "# scrollable: the AEGIS + numpad key list fits any window height",
+    "var sc := ScrollContainer.new()",
+    "sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED",
+    "sc.size_flags_vertical = Control.SIZE_EXPAND_FILL",
+    "panel.add_child(sc)",
+    "var vbox := VBoxContainer.new()",
+    "vbox.add_theme_constant_override(\"separation\", 8)",
+    "vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL",
+    "sc.add_child(vbox)"
+   ]
+  },
+  {
+   "file": "Scripts/Main.gd",
+   "label": "Main help key label autowrap",
+   "start": "var key_label := Label.new()",
+   "end": "hbox.add_child(key_label)",
+   "lines": [
+    "var key_label := Label.new()",
+    "key_label.text = key",
+    "key_label.custom_minimum_size = Vector2(290, 0)",
+    "key_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART",
+    "key_label.add_theme_font_size_override(\"font_size\", 14)",
+    "key_label.add_theme_color_override(\"font_color\", Color(1.0, 0.95, 0.7))",
+    "hbox.add_child(key_label)"
+   ]
+  },
+  {
+   "file": "Scripts/Main.gd",
+   "label": "Main help action label autowrap",
+   "start": "var action_label := Label.new()",
+   "end": "hbox.add_child(action_label)",
+   "lines": [
+    "var action_label := Label.new()",
+    "action_label.text = action",
+    "action_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL",
+    "action_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART",
+    "action_label.add_theme_font_size_override(\"font_size\", 14)",
+    "action_label.add_theme_color_override(\"font_color\", Color(0.85, 0.85, 0.9))",
+    "hbox.add_child(action_label)"
+   ]
+  },
+  {
+   "file": "Scripts/MainMenu.gd",
+   "label": "MainMenu bindings strip",
+   "start": "\"🔴 Red: 3D: AEGIS Arsenal",
+   "end": "\"[Ctrl+R]: Restart Match\",",
+   "lines": [
+    "\"🔴 P1 AEGIS: [WASD] [Space] lift/climb · [C] descend · [Shift] boost · [F] flight · [LMB]/[RMB] · [1-5] kit · [Q X E T] · [J] melee · [K] guard · [L] dodge · [V] flip · [A/D+V] corkscrew · [U] loop · [Z] reverse · [B] dash · [Alt] drift · [[] [/]] crouch/prone · [;] detonate\",",
+    "\"🔵 P2: [KP 8/5/4/6] move · [.] punch/grapple · [/] jump · [KP Enter] run · [KP 2] crouch · [KP .] prone · [KP 7/9] shrink/giant · [KP 0] stomp · [KP / * -] guard/dodge/field\",",
+    "\"[H] Help · [M] Mute · [F1] Camera · [F2] 2D Cam · [F8] Force Swap · [Ctrl+R] Restart\","
+   ]
+  }
+ ],
+ "godot_keys": [
+  {
+   "action": "p1_fire",
+   "from": 70,
+   "to": 74,
+   "label": "p1_fire F->J"
+  },
+  {
+   "action": "p1_grapple",
+   "from": 70,
+   "to": 74,
+   "label": "p1_grapple F->J"
+  },
+  {
+   "action": "toggle_camera",
+   "from": 67,
+   "to": 4194333,
+   "label": "toggle_camera C->F2"
+  },
+  {
+   "label": "p2_up ArrowUp->KP_8",
+   "action": "p2_up",
+   "from": 4194320,
+   "to": 4194446
+  },
+  {
+   "label": "p2_down ArrowDown->KP_5",
+   "action": "p2_down",
+   "from": 4194322,
+   "to": 4194443
+  },
+  {
+   "label": "p2_left ArrowLeft->KP_4",
+   "action": "p2_left",
+   "from": 4194319,
+   "to": 4194442
+  },
+  {
+   "label": "p2_right ArrowRight->KP_6",
+   "action": "p2_right",
+   "from": 4194321,
+   "to": 4194444
+  },
+  {
+   "label": "force_swap P->F8",
+   "action": "force_swap",
+   "from": 80,
+   "to": 4194339
+  }
+ ]
+}

@@ -104,8 +104,8 @@ func compute_prof(delta: float, moving: bool, running: bool, crouching: bool,
 	var shoot_t: float = (_weapon.get("shoot_t") if _weapon else 0.0)
 	var is_armed   := GameManager and GameManager.is_armed(_player_id)
 	var is_aiming  := is_armed and (
-		Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or
-		Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT))
+		GameManager.is_bound_pressed("p1_beam") or
+		GameManager.is_bound_pressed("p1_primary"))
 
 	var sway_x := sin(_time * 1.5) * 0.015
 	var sway_y := cos(_time * 2.1) * 0.015

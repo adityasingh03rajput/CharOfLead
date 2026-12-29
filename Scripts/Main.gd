@@ -4,6 +4,12 @@ extends Node
 
 var env_3d: Node3D
 var env_2d: Node2D
+var _inner_walls_3d: Node3D
+var _inner_walls_2d: Node2D
+var _map_editor: CanvasLayer = null
+var _controls_menu: CanvasLayer = null
+var _prev_mouse_mode: int = Input.MOUSE_MODE_VISIBLE
+var _prev_timer_paused: bool = false
 var hud: CanvasLayer
 
 # Player references for position resets
@@ -1610,6 +1616,8 @@ func _start_game() -> void:
 	GameManager.mode_changed.connect(_on_mode_changed)
 	_on_mode_changed(GameManager.is_3d_mode)
 	GameManager.match_restarted.connect(_on_match_restarted)
+	if not GameManager.custom_map_changed.is_connected(_on_custom_map_changed):
+		GameManager.custom_map_changed.connect(_on_custom_map_changed)
 	if not GameManager.bomb_spawned.is_connected(_spawn_bomb_networked):
 		GameManager.bomb_spawned.connect(_spawn_bomb_networked)
 	if GameManager.ai_mode:
@@ -1964,22 +1972,11 @@ func _build_3d_environment() -> void:
 	_add_3d_box_mat(env_3d, Vector3(-12.5, 5.02, 0), Vector3(1.02, 0.06, 25), trim_red)
 	_add_3d_box_mat(env_3d, Vector3(12.5, 5.02, 0),  Vector3(1.02, 0.06, 25), trim_blue)
 
-	# === INNER MAZE WALLS ===
-	var inner_mat := _mat_metallic(Color(0.10, 0.12, 0.18), 0.35, 0.5)
-	_add_3d_box_mat(env_3d, Vector3(-4, 2, -4), Vector3(8, 4, 1), inner_mat)   # A
-	_add_3d_box_mat(env_3d, Vector3(0, 2, 0),   Vector3(1, 4, 9), inner_mat)   # B
-	_add_3d_box_mat(env_3d, Vector3(4, 2, 4),   Vector3(8, 4, 1), inner_mat)   # C
-
-	# Inner wall top edge glow
-	var edge_mat := _mat_emissive(Color(0.2, 0.7, 1.0), 1.2)
-	_add_3d_box_mat(env_3d, Vector3(-4, 4.02, -4), Vector3(8, 0.06, 1.04), edge_mat)
-	_add_3d_box_mat(env_3d, Vector3(0, 4.02, 0),   Vector3(1.04, 0.06, 9), edge_mat)
-	_add_3d_box_mat(env_3d, Vector3(4, 4.02, 4),   Vector3(8, 0.06, 1.04), edge_mat)
-
-	# Corridor Point Lights for rich dynamic lighting in maze
-	_add_point_light_3d(env_3d, Vector3(-4, 2.5, -4), Color(1.0, 0.3, 0.2), 1.8, 6.0)
-	_add_point_light_3d(env_3d, Vector3(0, 2.5, 0), Color(0.2, 0.6, 1.0), 1.8, 7.0)
-	_add_point_light_3d(env_3d, Vector3(4, 2.5, 4), Color(0.3, 1.0, 0.5), 1.8, 6.0)
+	# === INNER MAZE WALLS (dynamic: Z-shape for presets, user planes for CUSTOM) ===
+	_inner_walls_3d = Node3D.new()
+	_inner_walls_3d.name = "InnerWalls3D"
+	env_3d.add_child(_inner_walls_3d)
+	_rebuild_inner_walls_3d()
 
 	# === SPAWN PADS (Stylized multi-ring glowing platforms) ===
 	_build_stylized_spawn_pad(env_3d, Vector3(-8, 0, 8), Color(1.0, 0.15, 0.1))
@@ -2208,10 +2205,11 @@ func _build_2d_environment() -> void:
 	_add_2d_wall_neon(env_2d, Vector2(-400, 0),  Vector2(32, 800), outer_col, trim_red)    # west  (x = -12)
 	_add_2d_wall_neon(env_2d, Vector2(400, 0),   Vector2(32, 800), outer_col, trim_blue)   # east  (x = +12)
 
-	# Inner maze walls — A (-4,-4) 8x1 m, B (0,0) 1x9 m, C (4,4) 8x1 m
-	_add_2d_wall_neon(env_2d, Vector2(-128, -128), Vector2(256, 32), wall_col, inner_edge) # A
-	_add_2d_wall_neon(env_2d, Vector2(0, 0),       Vector2(32, 288), wall_col, inner_edge) # B
-	_add_2d_wall_neon(env_2d, Vector2(128, 128),   Vector2(256, 32), wall_col, inner_edge) # C
+	# Inner maze walls (dynamic: Z-shape for presets, user planes for CUSTOM)
+	_inner_walls_2d = Node2D.new()
+	_inner_walls_2d.name = "InnerWalls2D"
+	env_2d.add_child(_inner_walls_2d)
+	_rebuild_inner_walls_2d()
 
 	# --- Players (spawn from NetworkManager.get_roster()) ---
 	_spawned_2d.clear()
@@ -2580,12 +2578,108 @@ func _build_hud() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed:
+	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_R and event.ctrl_pressed:
 			if GameManager:
 				GameManager.restart()
 			else:
 				get_tree().reload_current_scene()
+		elif GameManager and GameManager.matches_bound_event("map_builder", event) and menu_instance == null and _controls_menu == null:
+			_toggle_custom_map_editor()
+		elif GameManager and GameManager.matches_bound_event("controls_menu", event) and menu_instance == null and _map_editor == null:
+			_toggle_controls_menu()
+
+
+func _on_custom_map_changed() -> void:
+	_rebuild_inner_walls_3d()
+	_rebuild_inner_walls_2d()
+	if hud and hud.has_method("refresh_mode_label"):
+		hud.call("refresh_mode_label")
+	# Force AI controllers to rebuild their 2D navigation graph on the next tick.
+	for b in [p1_2d, p2_2d]:
+		if b and is_instance_valid(b):
+			var ctrl = b.get("ai_controller")
+			if ctrl and is_instance_valid(ctrl):
+				ctrl.set("_tactical_graph_2d", null)
+				ctrl.set("_target_attack_node_id", -1)
+				ctrl.set("_traversal_edges_2d", [])
+
+
+func _rebuild_inner_walls_3d() -> void:
+	if _inner_walls_3d == null or not is_instance_valid(_inner_walls_3d):
+		return
+	for c in _inner_walls_3d.get_children():
+		c.queue_free()
+	var walls: Array = GameManager.get_active_inner_walls_2d() if GameManager else []
+	var inner_mat := _mat_metallic(Color(0.10, 0.12, 0.18), 0.35, 0.5)
+	var is_custom: bool = (GameManager != null and GameManager.selected_map == GameManager.MAP_CUSTOM)
+	for i in walls.size():
+		var w: Dictionary = walls[i]
+		var cx: float = float(w.get("x", 0.0)) / 32.0
+		var cz: float = float(w.get("y", 0.0)) / 32.0
+		var sx: float = maxf(float(w.get("w", 32.0)) / 32.0, 0.5)
+		var sz: float = maxf(float(w.get("h", 32.0)) / 32.0, 0.5)
+		var col := Color(str(w.get("color", "#33b3ff")))
+		var h: float = 2.0 if is_custom else 4.0
+		_add_3d_box_mat(_inner_walls_3d, Vector3(cx, h * 0.5, cz), Vector3(sx, h, sz), inner_mat)
+		var edge_mat := _mat_emissive(col, 1.2)
+		_add_3d_box_mat(_inner_walls_3d, Vector3(cx, h + 0.02, cz), Vector3(sx + 0.04, 0.06, sz + 0.04), edge_mat)
+		if i < 4:
+			_add_point_light_3d(_inner_walls_3d, Vector3(cx, h * 0.65, cz), col, 1.5, 6.5)
+
+
+func _rebuild_inner_walls_2d() -> void:
+	if _inner_walls_2d == null or not is_instance_valid(_inner_walls_2d):
+		return
+	for c in _inner_walls_2d.get_children():
+		c.queue_free()
+	var walls: Array = GameManager.get_active_inner_walls_2d() if GameManager else []
+	var wall_col := Color(0.10, 0.12, 0.18)
+	for w in walls:
+		var pos := Vector2(float(w.get("x", 0.0)), float(w.get("y", 0.0)))
+		var sz := Vector2(maxf(float(w.get("w", 32.0)), 16.0), maxf(float(w.get("h", 32.0)), 16.0))
+		var neon := Color(str(w.get("color", "#33b3ff")))
+		_add_2d_wall_neon(_inner_walls_2d, pos, sz, wall_col, neon)
+
+
+func _toggle_custom_map_editor() -> void:
+	if _map_editor and is_instance_valid(_map_editor):
+		_map_editor.call("_on_save_and_close")
+		return
+	_prev_mouse_mode = Input.mouse_mode
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if GameManager and GameManager.timer:
+		_prev_timer_paused = GameManager.timer.paused
+		GameManager.timer.paused = true
+	var ed_script := preload("res://Scripts/CustomMapEditor.gd")
+	_map_editor = ed_script.new()
+	add_child(_map_editor)
+	_map_editor.connect("closed", func(_saved: bool):
+		_map_editor = null
+		Input.mouse_mode = _prev_mouse_mode
+		if GameManager and GameManager.timer:
+			GameManager.timer.paused = _prev_timer_paused
+	)
+
+
+func _toggle_controls_menu() -> void:
+	if _controls_menu and is_instance_valid(_controls_menu):
+		_controls_menu.call("_close")
+		return
+	_prev_mouse_mode = Input.mouse_mode
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if GameManager and GameManager.timer:
+		_prev_timer_paused = GameManager.timer.paused
+		GameManager.timer.paused = true
+	var cm_script := preload("res://Scripts/ControlsMenu.gd")
+	_controls_menu = cm_script.new()
+	add_child(_controls_menu)
+	_controls_menu.connect("closed", func():
+		_controls_menu = null
+		Input.mouse_mode = _prev_mouse_mode
+		if GameManager and GameManager.timer:
+			GameManager.timer.paused = _prev_timer_paused
+	)
 
 
 func _build_help_overlay() -> PanelContainer:
@@ -3033,38 +3127,14 @@ func _run_bench() -> void:
 func _spawn_col_vehicle(parent: Node3D) -> Node3D:
 	if parent == null or not ResourceLoader.exists(VEH_SCENE_PATH):
 		return null
-	var ps := load(VEH_SCENE_PATH) as PackedScene
-	if ps == null:
-		return null
-	var veh := ps.instantiate() as Node3D
-	if veh == null:
-		return null
-	veh.name = "COL_Vehicle"
-	veh.position = VEH_SPAWN_POS
-	veh.rotation_degrees = Vector3(0.0, VEH_SPAWN_YAW_DEG, 0.0)
-	var body := StaticBody3D.new()
-	body.name = "COL_Vehicle_Col"
-	body.collision_layer = 1
-	body.collision_mask = 0
-	var shape := BoxShape3D.new()
-	shape.size = Vector3(2.02, 2.00, 3.05)
-	var cs := CollisionShape3D.new()
-	cs.name = "COL_Vehicle_Shape"
-	cs.shape = shape
-	cs.position = Vector3(0.0, 1.00, 0.02)
-	body.add_child(cs)
-	veh.add_child(body)
-	# Shadowless work-light above the machine so it reads in the dark SE corner
-	var lamp := OmniLight3D.new()
-	lamp.name = "COL_Vehicle_Lamp"
-	lamp.position = Vector3(0.0, 4.1, 0.0)
-	lamp.light_color = Color(1.0, 0.92, 0.80)
-	lamp.light_energy = 3.2
-	lamp.omni_range = 9.0
-	lamp.shadow_enabled = false
-	veh.add_child(lamp)
-	veh.add_to_group("col_vehicle")
+	var truck_script := preload("res://Scripts/DrivableTruck.gd")
+	var veh := CharacterBody3D.new()
+	veh.set_script(truck_script)
 	parent.add_child(veh)
+	var ok: bool = bool(veh.call("setup", VEH_SCENE_PATH, VEH_SPAWN_POS, VEH_SPAWN_YAW_DEG))
+	if not ok:
+		veh.queue_free()
+		return null
 	return veh
 
 

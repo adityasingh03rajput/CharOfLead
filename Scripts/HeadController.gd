@@ -42,8 +42,8 @@ func contribute(tp: Dictionary, delta: float, moving: bool,
 	var cam := _player.get_viewport().get_camera_3d()
 	var is_armed  := GameManager and GameManager.is_armed(_player_id)
 	var is_aiming := is_armed and (
-		Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or
-		Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT))
+		GameManager.is_bound_pressed("p1_beam") or
+		GameManager.is_bound_pressed("p1_primary"))
 
 	var target_yaw   := 0.0
 	var target_pitch := 0.0

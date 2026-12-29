@@ -1194,7 +1194,7 @@ func do_melee(_rig: Node3D, force_upper: bool = false) -> void:
 	if _action != "" or slam_diving:
 		return
 	var i: int = _melee_chain if _melee_chain_life > 0.0 else 0
-	var upper: bool = (i == 2) and (force_upper or Input.is_physical_key_pressed(KEY_W))
+	var upper: bool = (i == 2) and (force_upper or (GameManager and GameManager.is_bound_pressed("p1_up")))
 	_melee_idx = 3 if upper else i
 	_melee_action = ["jab", "cross", "kick", "uppercut"][_melee_idx]
 	_melee_t = 0.0

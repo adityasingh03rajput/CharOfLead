@@ -87,6 +87,9 @@ func _ready() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	near = 0.05
 	far = 2500.0
+	_sync_from_settings()
+	if GameManager and not GameManager.controls_changed.is_connected(_sync_from_settings):
+		GameManager.controls_changed.connect(_sync_from_settings)
 	_fov_cur = base_fov
 	fov = base_fov
 	_cam_dist = base_dist
@@ -97,12 +100,27 @@ func _ready() -> void:
 	rotation_order = EULER_ORDER_YXZ
 
 
+func _sync_from_settings() -> void:
+	if GameManager == null:
+		return
+	base_fov = GameManager.cam_base_fov
+	base_dist = GameManager.cam_base_dist
+	shoulder_offset = GameManager.cam_shoulder_offset
+	rig_lift = GameManager.cam_rig_lift
+	p2_chase_camera = GameManager.cam_p2_chase
+	invert_y = GameManager.invert_y
+
+
 # ── Public API kept from the old controller ──────────────────────────────────
 func shake_fire() -> void:
+	if GameManager and not GameManager.cam_shake_enabled:
+		return
 	_shake = maxf(_shake, 0.06)
 
 
 func shake_hit() -> void:
+	if GameManager and not GameManager.cam_shake_enabled:
+		return
 	_shake = maxf(_shake, 0.18)
 
 
@@ -182,8 +200,8 @@ func snap_to_target() -> void:
 # ── Input: AEGIS look ────────────────────────────────────────────────────────
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
-		# CoL-only camera-target cycle on F1 (AEGIS keeps V for flip).
-		if event.keycode == KEY_F1:
+		# CoL-only camera-target cycle (default F1, remappable in Controls Menu).
+		if GameManager and GameManager.matches_bound_event("cam_target", event):
 			cycle_target()
 		return
 
@@ -196,9 +214,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and is_instance_valid(target) and not _ai_target:
 		var mx: float = clampf(event.relative.x, -mouse_clamp, mouse_clamp)
 		var my: float = clampf(event.relative.y, -mouse_clamp, mouse_clamp)
-		if invert_y:
+		if GameManager and GameManager.invert_y:
 			my = -my
-		var k: float = lerpf(mouse_sensitivity, aim_sensitivity, _aim)
+		elif invert_y:
+			my = -my
+		var base_sens: float = GameManager.mouse_sensitivity if GameManager else mouse_sensitivity
+		var k: float = lerpf(base_sens, aim_sensitivity * (base_sens / 0.00206), _aim)
 		_yaw -= mx * k
 		_turn = clampf(_turn - mx * turn_roll, -turn_roll_limit, turn_roll_limit)
 		_pitch = clampf(_pitch - my * k, -pitch_limit, pitch_limit)
@@ -257,8 +278,8 @@ func _physics_process_prof(delta: float) -> void:
 		# arrow *keycode* (KP 2 -> KEY_DOWN, KP 4/6/8 -> LEFT/RIGHT/UP), so the ui_*
 		# actions used to tilt/steer the camera while the player was only using Blue's
 		# numpad controls. Physical codes ignore the numpad entirely.
-		var kx: float = clampf(_phys_axis(KEY_LEFT, KEY_RIGHT) + _joy_axis(JOY_AXIS_LEFT_X, 0.35), -1.0, 1.0)
-		var ky: float = clampf(_phys_axis(KEY_UP, KEY_DOWN) + _joy_axis(JOY_AXIS_LEFT_Y, 0.35), -1.0, 1.0)
+		var kx: float = clampf(_bound_axis("cam_left", "cam_right") + _joy_axis(JOY_AXIS_LEFT_X, 0.35), -1.0, 1.0)
+		var ky: float = clampf(_bound_axis("cam_up", "cam_down") + _joy_axis(JOY_AXIS_LEFT_Y, 0.35), -1.0, 1.0)
 		if absf(kx) > 0.01 and not _auto_follow:
 			_yaw -= kx * 2.4 * delta
 			_turn = clampf(_turn - kx * turn_roll * 30.0 * delta, -turn_roll_limit, turn_roll_limit)
@@ -278,7 +299,7 @@ func _physics_process_prof(delta: float) -> void:
 		boosting = bool(st.get("boost", false))
 
 	# Aim (RMB) — AEGIS `aim`
-	var aim_want: float = 1.0 if (Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and not _ai_target) else 0.0
+	var aim_want: float = 1.0 if ((GameManager.is_bound_pressed("p1_beam") if GameManager else Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)) and not _ai_target) else 0.0
 	_aim = lerpf(_aim, aim_want, clampf(aim_sens_lerp * delta, 0.0, 1.0))
 
 	# Recoil kick decays back into the player's aim (AEGIS damp rate).
@@ -386,6 +407,12 @@ func _physics_process_prof(delta: float) -> void:
 func _damp(a: float, b: float, lambda: float, delta: float) -> float:
 	# AEGIS's exponential damp(): frame-rate independent, never overshoots.
 	return lerp(a, b, 1.0 - exp(-lambda * delta))
+
+
+func _bound_axis(neg_id: String, pos_id: String) -> float:
+	if GameManager == null:
+		return 0.0
+	return (1.0 if GameManager.is_bound_pressed(pos_id) else 0.0) - (1.0 if GameManager.is_bound_pressed(neg_id) else 0.0)
 
 
 func _phys_axis(neg: Key, pos: Key) -> float:

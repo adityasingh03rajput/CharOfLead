@@ -6,12 +6,24 @@ var target: Node2D
 var _current_preset: int = 0
 
 func _ready() -> void:
-	_apply_preset(0)
+	if GameManager:
+		_current_preset = clampi(GameManager.cam_2d_preset, 0, 1)
+		if not GameManager.controls_changed.is_connected(_sync_from_settings):
+			GameManager.controls_changed.connect(_sync_from_settings)
+	_apply_preset(_current_preset)
+
+
+func _sync_from_settings() -> void:
+	if GameManager:
+		_current_preset = clampi(GameManager.cam_2d_preset, 0, 1)
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("toggle_camera"):
 		_current_preset = (_current_preset + 1) % 2
+		if GameManager:
+			GameManager.cam_2d_preset = _current_preset
+			GameManager.save_controls()
 		_apply_preset(_current_preset)
 
 

@@ -112,11 +112,17 @@ func _on_health_changed(player_id: int, current: float, maximum: float) -> void:
 
 
 func _on_mode_changed(is_3d_mode: bool) -> void:
+	refresh_mode_label(is_3d_mode)
+	_do_flash(RED_CUE if is_3d_mode else BLUE_CUE)
+
+
+func refresh_mode_label(is_3d_mode: bool = true) -> void:
+	if GameManager:
+		is_3d_mode = GameManager.is_3d_mode
 	if mode_label:
 		mode_label.text = "STATE A - 3D  (Iron Man ARMED)" if is_3d_mode \
 			else "STATE B - 2D  (Blue ARMED — AEGIS Kit)"
 		mode_label.text += "  |  " + GameManager.get_map_name()
-	_do_flash(RED_CUE if is_3d_mode else BLUE_CUE)
 
 
 func _on_swap_incoming(next_is_3d_mode: bool) -> void:

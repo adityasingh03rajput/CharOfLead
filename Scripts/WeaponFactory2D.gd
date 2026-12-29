@@ -274,28 +274,28 @@ func tick_prof(delta: float) -> void:
 func _poll_human() -> void:
 	var fire_act: String = "p%d_fire" % _player_id
 	var act_down: bool = InputMap.has_action(fire_act) and Input.is_action_pressed(fire_act)
-	_ctrl_lmb = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or act_down
-	_ctrl_rmb = Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
-	_ctrl_flame = Input.is_physical_key_pressed(KEY_3)
+	_ctrl_lmb = GameManager.is_bound_pressed("p1_primary") or act_down
+	_ctrl_rmb = GameManager.is_bound_pressed("p1_beam")
+	_ctrl_flame = GameManager.is_bound_pressed("p1_jets")
 	var p: String = ""
-	var hop_mod: bool = Input.is_physical_key_pressed(KEY_KP_ADD)
-	if Input.is_physical_key_pressed(KEY_1) and not hop_mod:
+	var hop_mod: bool = GameManager.is_bound_pressed("p2_hop_mod")
+	if GameManager.is_bound_pressed("p1_core") and not hop_mod:
 		p = "chest"
-	elif Input.is_physical_key_pressed(KEY_2) and not hop_mod:
+	elif GameManager.is_bound_pressed("p1_salvo") and not hop_mod:
 		p = "salvo"
-	elif Input.is_physical_key_pressed(KEY_4) and not hop_mod:
+	elif GameManager.is_bound_pressed("p1_sweep") and not hop_mod:
 		p = "sweep"
-	elif Input.is_physical_key_pressed(KEY_Q):
+	elif GameManager.is_bound_pressed("p1_shock"):
 		p = "shock"
-	elif Input.is_physical_key_pressed(KEY_X):
+	elif GameManager.is_bound_pressed("p1_fracture"):
 		p = "fracture"
-	elif Input.is_physical_key_pressed(KEY_E):
+	elif GameManager.is_bound_pressed("p1_slam"):
 		p = "slam"
-	elif Input.is_physical_key_pressed(KEY_T):
+	elif GameManager.is_bound_pressed("p1_bomb"):
 		p = "bomb"
-	elif Input.is_physical_key_pressed(KEY_SEMICOLON):
+	elif GameManager.is_bound_pressed("p1_detonate"):
 		p = "detonate"
-	elif Input.is_physical_key_pressed(KEY_J):
+	elif GameManager.is_bound_pressed("p1_melee"):
 		p = "melee"
 	if p != "":
 		_ctrl_press = p
@@ -787,7 +787,7 @@ func _start_melee() -> void:
 		_melee_idx += 1
 	else:
 		_melee_idx = 0
-	if _melee_idx == 2 and Input.is_physical_key_pressed(KEY_W):
+	if _melee_idx == 2 and GameManager and GameManager.is_bound_pressed("p1_up"):
 		_melee_idx = 3
 	_melee_run = true
 	_melee_t = 0.0

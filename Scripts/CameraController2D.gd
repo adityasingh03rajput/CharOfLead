@@ -1,6 +1,6 @@
 extends Camera2D
 ## CameraController2D.gd — Handles camera presets for the 2D arena.
-## Press 'C' to toggle between Full Map Overview and a zoomed-in "Eye View" follow camera.
+## Press F2 to toggle between Full Map Overview and a zoomed-in "Eye View" follow camera.
 
 var target: Node2D
 var _current_preset: int = 0
@@ -20,6 +20,12 @@ func _apply_preset(idx: int) -> void:
 
 
 func _process(delta: float) -> void:
+	var __pt := Time.get_ticks_usec()
+	_process_prof(delta)
+	GameManager.prof_add("cam2d", __pt)
+
+
+func _process_prof(delta: float) -> void:
 	# If this camera is not inside the active environment, do nothing
 	if get_parent() and not get_parent().visible:
 		return
@@ -27,12 +33,15 @@ func _process(delta: float) -> void:
 	if _current_preset == 0:
 		# Overview
 		global_position = global_position.lerp(Vector2.ZERO, 5.0 * delta)
-		zoom = zoom.lerp(Vector2(0.75, 0.75), 5.0 * delta)
+		zoom = zoom.lerp(Vector2(0.95, 0.95), 5.0 * delta)
 		rotation = lerp_angle(rotation, 0.0, 5.0 * delta)
 	else:
-		# First-Person / Follow View (Looking towards Red)
+		# First-Person / Follow View — the target (the human's fighter) looking at
+		# the opponent. Works for either side: the enemy group is the opposite of
+		# whichever body the target belongs to.
 		if target:
-			var enemy := get_tree().get_first_node_in_group("p1_body_2d") as Node2D
+			var enemy_group: String = "p2_body_2d" if target.is_in_group("p1_body_2d") else "p1_body_2d"
+			var enemy := get_tree().get_first_node_in_group(enemy_group) as Node2D
 			var desired_pos := target.global_position
 			var desired_rot := rotation
 			

@@ -13,3 +13,6 @@ class_name HumanData
 @export var team_color: Color = Color(0.85, 0.15, 0.15)
 @export var player_id: int = 1
 @export var is_hunter: bool = false
+@export var is_iron_man: bool = false
+## Iron Man suit colourway: 0 = hot-rod red/gold (P1), 1 = blue/steel (P2).
+@export var suit_palette: int = 0

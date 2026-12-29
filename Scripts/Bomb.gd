@@ -5,6 +5,7 @@ var owner_id: int = 1
 var is_stuck: bool = false
 var _exploded: bool = false
 var _blink_timer: float = 0.0
+var _ai_arm_t: float = 0.0   # AI-thrown bomb arming timer (see _process)
 
 var _led: OmniLight3D = null
 
@@ -102,7 +103,7 @@ func _process(delta: float) -> void:
 	if not is_stuck:
 		return
 
-	if Input.is_physical_key_pressed(KEY_G):
+	if Input.is_physical_key_pressed(KEY_SEMICOLON):
 		if NetworkManager and NetworkManager.is_online:
 			var local_pid := NetworkManager.local_pid
 			if is_3d and local_pid == 1:
@@ -114,6 +115,20 @@ func _process(delta: float) -> void:
 				if owner_id == 1:
 					explode()
 			else:
+				explode()
+
+	# AI-thrown bomb: the AI can't press [G], so its own bombs detonate on their
+	# own once the opponent is inside the blast (or after a short arm delay).
+	if is_3d and GameManager and GameManager.ai_mode and owner_id == GameManager.ai_plays_as:
+		_ai_arm_t += delta
+		if _ai_arm_t >= 0.85:
+			var eg: String = "p2_body_3d" if owner_id == 1 else "p1_body_3d"
+			var near: bool = false
+			for n in get_tree().get_nodes_in_group(eg):
+				if n is Node3D and global_position.distance_to((n as Node3D).global_position) <= 5.2:
+					near = true
+					break
+			if near or _ai_arm_t >= 3.0:
 				explode()
 
 func _update_marker_2d() -> void:
@@ -153,13 +168,26 @@ func _do_explode() -> void:
 		var col = h.get("collider")
 		if col:
 			var tid := 0
+			if col.get("is_idle_clone") == true:
+				continue
 			if col.is_in_group("p1_body_3d"): tid = 1
 			elif col.is_in_group("p2_body_3d"): tid = 2
 			if tid > 0:
+				# AI-thrown C4 never hurts its own thrower: the AI can't judge the
+				# arm time to back off the way the human can.
+				if GameManager and GameManager.is_3d_mode and GameManager.ai_mode \
+						and owner_id == GameManager.ai_plays_as and tid == owner_id:
+					continue
 				var dist := global_position.distance_to(col.global_position)
 				if gm:
-					gm.apply_damage(tid, lerpf(75.0, 25.0, clampf(dist / 6.0, 0.0, 1.0)))
+					gm.apply_damage(tid, lerpf(75.0, 25.0, clampf(dist / 6.0, 0.0, 1.0)), global_position, "bomb")
 
+	# Grenade blast blows Glue Walls apart (Free Fire: frags damage Gloo Walls).
+	for gw in get_tree().get_nodes_in_group("glue_walls_3d"):
+		if is_instance_valid(gw) and gw.has_method("damage_wall"):
+			var wd: float = global_position.distance_to((gw as Node3D).global_position + Vector3(0.0, 1.2, 0.0))
+			if wd <= 6.5:
+				gw.call("damage_wall", lerpf(150.0, 50.0, clampf(wd / 6.5, 0.0, 1.0)))
 	var bx := clampf(global_position.x * 32.0, -420.0, 420.0)
 	var by := clampf(global_position.z * 32.0, -300.0, 300.0)
 	var b2d := Vector2(bx, by)

@@ -52,6 +52,15 @@ func init(player: CharacterBody3D, skeleton: Node3D,
 func compute(delta: float, moving: bool, running: bool, crouching: bool,
 		prone: bool, is_dead: bool, has_won: bool, melee_t: float,
 		visual_yaw: float, rig_yaw: float) -> Dictionary:
+	var __pt := Time.get_ticks_usec()
+	var __r = compute_prof(delta, moving, running, crouching, prone, is_dead, has_won, melee_t, visual_yaw, rig_yaw)
+	GameManager.prof_add("anim_c", __pt)
+	return __r
+
+
+func compute_prof(delta: float, moving: bool, running: bool, crouching: bool,
+		prone: bool, is_dead: bool, has_won: bool, melee_t: float,
+		visual_yaw: float, rig_yaw: float) -> Dictionary:
 	_time += delta
 
 	var grounded := _player.is_on_floor()
@@ -160,6 +169,12 @@ func compute(delta: float, moving: bool, running: bool, crouching: bool,
 
 ## Step 2: clamp every value to anatomical limits, then lerp joints toward tp.
 func apply_pose(tp: Dictionary, delta: float) -> void:
+	var __pt := Time.get_ticks_usec()
+	apply_pose_prof(tp, delta)
+	GameManager.prof_add("anim_a", __pt)
+
+
+func apply_pose_prof(tp: Dictionary, delta: float) -> void:
 	var shoot_t: float = (_weapon.get("shoot_t") if _weapon else 0.0)
 	var hurt_t:  float = (_weapon.get("hurt_t")  if _weapon else 0.0)
 	var rate := clampf((16.0 if (shoot_t > 0.0 or hurt_t > 0.0) else 11.0) * delta, 0.0, 1.0)

@@ -2,6 +2,9 @@ extends CharacterBody2D
 ## WallWalkingPlayer2D.gd — a fighter in State B (2D Wall-Walk cross-section).
 ## Fully upgraded to use a procedural 2D Stickman!
 
+const _Wpn2Script = preload("res://Scripts/WeaponFactory2D.gd")
+var _weapon: Node2D = null   # AEGIS 2D attack kit (armed 2D fighter only)
+
 @export var player_id: int = 2
 @export var is_assassin: bool = false
 var ai_controller: Node = null
@@ -27,6 +30,9 @@ var _is_dead := false
 var _has_won := false
 var _is_shooting := false
 var _log_timer_2d: float = 0.0
+# Per-0.25 s position/state print: off by default (flooded the log + costs string
+# formatting every tick). Enable with:  godot --path . -- --log-2d
+var _debug_log_2d: bool = "--log-2d" in OS.get_cmdline_user_args()
 
 # Realistic Movement States
 enum MoveState { FLOOR, WALL_LEFT, WALL_RIGHT, CEILING, AIR, GRAPPLE }
@@ -70,6 +76,8 @@ func reset_state(spawn_pos: Vector2) -> void:
 	if _reticle: _reticle.visible = false
 	if _cable:   _cable.visible   = false
 	if _spike:   _spike.visible   = false
+	if _weapon and is_instance_valid(_weapon):
+		_weapon.call("clear_all")
 	set_physics_process(true)
 	global_position = spawn_pos
 	velocity = Vector2.ZERO
@@ -100,6 +108,8 @@ const LIMB_NAMES := ["leg_l", "leg_r", "arm_l", "arm_r", "body"]
 const LIMB_WIDTHS := {"body": 12.0, "arm_l": 5.0, "arm_r": 5.0, "leg_l": 6.5, "leg_r": 6.5}
 
 var _pouch: Polygon2D
+var _reactor: Polygon2D          # P1 (Iron Man shadow) cyan arc reactor dot
+var _is_iron_shadow: bool = false
 
 var _ghost_t: float = 0.0
 
@@ -122,6 +132,10 @@ var _facing_right: bool = true
 @onready var _act_fire: String = "p%d_fire" % _input_pid
 @onready var _act_grapple: String = "p%d_grapple" % _input_pid
 
+# Set when a virtual wall/ceiling kick fires: forces AIR for that frame so the
+# surface branch below cannot overwrite the kick velocity.
+var _ai_jump_air: bool = false
+
 
 func _ready() -> void:
 	up_direction = Vector2.UP
@@ -139,6 +153,15 @@ func _ready() -> void:
 	_setup_stickman()
 	_setup_grapple_visuals()
 
+	# AEGIS 2D attack kit: the armed 2D fighter (Blue, P2) wields Iron Man's weapons
+	# — Palm Repulsor, Twin Beam, Core Burst, Salvo, Jets, Sweep, Shock, Fracture,
+	# Dive Slam, melee combo and C4 — rebuilt with 2D physics + 2D graphics.
+	if player_id == 2:
+		_weapon = _Wpn2Script.new()
+		_weapon.name = "Aegis2D"
+		add_child(_weapon)
+		_weapon.call("init", self, player_id)
+
 	if GameManager:
 		GameManager.player_died.connect(_on_player_died)
 		GameManager.game_over.connect(_on_game_over)
@@ -150,14 +173,21 @@ func _setup_stickman() -> void:
 	_skeleton.position = Vector2(0, 30) # Pivot at feet
 	_visuals.add_child(_skeleton)
 
+	# P1 is Iron Man in 3D — his 2D shadow keeps the red core rim, gets gold
+	# arm rims, a cyan arc reactor and cyan eyes so both dimensions read as him.
+	_is_iron_shadow = (player_id == 1)
 	_team_color = Color(0.85, 0.15, 0.15) if player_id == 1 else Color(0.2, 0.5, 1.0)
 	var glow_col := _team_color
 	glow_col.a = 0.5
+	var iron_gold := Color(0.95, 0.70, 0.22, 0.55)
 
 	# 1) Glow layer (added first = drawn behind): wide, team-coloured, translucent.
 	#    It peeks out past the black core to read as a rim/aura — the Shadow-Fight look.
 	for n in LIMB_NAMES:
-		_limb_glow[n] = _make_line(glow_col, LIMB_WIDTHS[n] + 8.0)
+		var limb_glow_col: Color = glow_col
+		if _is_iron_shadow and (n == "arm_l" or n == "arm_r"):
+			limb_glow_col = iron_gold
+		_limb_glow[n] = _make_line(limb_glow_col, LIMB_WIDTHS[n] + 8.0)
 
 	_head_glow = Polygon2D.new()
 	_head_glow.color = glow_col
@@ -173,9 +203,16 @@ func _setup_stickman() -> void:
 	_head_core.polygon = _generate_circle(8.0, 20)
 	_skeleton.add_child(_head_core)
 
+	if _is_iron_shadow:
+		_reactor = Polygon2D.new()
+		_reactor.name = "ArcReactor"
+		_reactor.color = Color(0.5, 0.93, 1.0)
+		_reactor.polygon = _generate_circle(3.0, 14)
+		_skeleton.add_child(_reactor)
+
 	# Faint team-coloured eye so facing still reads on the shadow.
 	_eye = Polygon2D.new()
-	_eye.color = Color(_team_color.r, _team_color.g, _team_color.b, 0.9)
+	_eye.color = Color(0.5, 0.93, 1.0, 0.95) if _is_iron_shadow else Color(_team_color.r, _team_color.g, _team_color.b, 0.9)
 	_eye.polygon = _generate_circle(1.8, 8)
 	_eye.position = Vector2(3, -2)
 	_head_core.add_child(_eye)
@@ -222,10 +259,8 @@ func _make_line(col: Color, w: float) -> Line2D:
 
 
 func _setup_grapple_visuals() -> void:
-	# P2 Blue is always the armed assassin — THEY never grapple.
-	# P1 Red is always the victim who grapples in 2D.
-	# We check player_id, NOT is_armed(), because is_armed() changes
-	# with dimension swaps and this runs at _ready() time (always 3D at boot).
+	# P2 Blue is the armed AEGIS fighter in 2D — they never grapple.
+	# P1 Red is the unarmed victim who grapples in 2D.
 	if player_id == 2:
 		return
 
@@ -325,14 +360,15 @@ func _setup_grapple_visuals() -> void:
 
 
 # ====================================================================
-# GRAPPLE LOGIC  (P1 Red / victim only)
+# GRAPPLE LOGIC  (P1 Red — the unarmed 2D grappler)
 # Controls:
 #   F          → open reticle on nearest wall  /  fire when already aiming
 #   Ctrl+WASD  → snap reticle to next wall in that direction
 #   E          → cancel aim OR release mid-traverse (keeps momentum)
 # ====================================================================
 func _handle_grapple(delta: float, input_x: float, input_y: float) -> bool:
-	# Cable is null for P2. Dimension guard stops P1 from grappling in 3D.
+	# Cable is null for P2 (the armed fighter). Dimension guard stops P1
+	# from grappling while he is the armed one (3D).
 	if _cable == null or _is_dead or _has_won:
 		return false
 	if GameManager and GameManager.is_armed(player_id):
@@ -355,13 +391,13 @@ func _handle_grapple(delta: float, input_x: float, input_y: float) -> bool:
 	var fire_pressed := fire_down and not _fire_was_down
 	_fire_was_down   = fire_down
 
-	# ── E key edge-detect (bail / cancel) ────────────────────────────────
-	var e_down    := Input.is_key_pressed(KEY_E)
+	# ── KP_0 edge-detect (P2 grapple bail / cancel) ──────────────────────
+	var e_down    := Input.is_physical_key_pressed(KEY_KP_0)
 	var e_pressed := e_down and not _e_was_down
 	_e_was_down   = e_down
 
-	# ── Ctrl held → WASD steers reticle wall-to-wall ─────────────────────
-	var ctrl_held := Input.is_key_pressed(KEY_CTRL)
+	# ── KP + held → P2 move keys (KP 8 4 6) steer the grapple reticle ──
+	var ctrl_held := Input.is_physical_key_pressed(KEY_KP_ADD)
 
 	match _grapple_state:
 		# ── OFF: press F to open reticle ─────────────────────────────────
@@ -615,6 +651,12 @@ func _net_sync(pos: Vector2, vel: Vector2) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	var __pt := Time.get_ticks_usec()
+	_physics_process_prof(delta)
+	GameManager.prof_add("p2d", __pt)
+
+
+func _physics_process_prof(delta: float) -> void:
 	if NetworkManager.is_online and not is_multiplayer_authority():
 		# Interpolate toward received position; approximate animation from velocity.
 		global_position = global_position.lerp(_net_target_pos, minf(1.0, 18.0 * delta))
@@ -649,7 +691,7 @@ func _physics_process(delta: float) -> void:
 
 	var input_x = Input.get_axis(_act_left, _act_right)
 	var input_y = Input.get_axis(_act_up, _act_down)
-	var is_running := Input.is_key_pressed(KEY_SHIFT) if _input_pid == 1 else Input.is_key_pressed(KEY_CTRL)
+	var is_running := Input.is_physical_key_pressed(KEY_SHIFT) if _input_pid == 1 else Input.is_physical_key_pressed(KEY_KP_ENTER)
 	var is_crouching := Input.is_action_pressed(_act_down)
 
 	if ai_controller and is_instance_valid(ai_controller) and ai_controller.has_method("get_virtual_input_2d"):
@@ -665,6 +707,16 @@ func _physics_process(delta: float) -> void:
 				velocity.x = get_wall_normal().x * speed
 			elif is_on_ceiling():
 				velocity.y = jump_force * 0.5
+		# Explicit AI wall/ceiling kick (2D evade): the plain virtual jump is
+		# swallowed by the wall-stick branch, so the AI could never leave a wall.
+		if ai_inp.get("wall_jump", false) and not _is_dead and not is_on_floor():
+			if is_on_wall():
+				velocity.y = -jump_force * 0.8
+				velocity.x = get_wall_normal().x * speed
+				_ai_jump_air = true
+			elif is_on_ceiling():
+				velocity.y = jump_force * 0.5
+				_ai_jump_air = true
 
 	# --- Grapple (victim only): F toggles aim, Ctrl+WASD steers reticle, F fires,
 	# E bails. While steering the reticle, WASD drives it instead of the body. ---
@@ -674,7 +726,7 @@ func _physics_process(delta: float) -> void:
 		input_y = 0.0
 
 	_log_timer_2d += delta
-	if _log_timer_2d >= 0.25:
+	if _log_timer_2d >= 0.25 and _debug_log_2d:
 		_log_timer_2d = 0.0
 		var tag := "RED 2D PLAYER" if player_id == 1 else "BLUE 2D PLAYER"
 		var is_zip := _grapple_state == GrappleState.ZIPPING
@@ -778,8 +830,12 @@ func _physics_process(delta: float) -> void:
 		_ghost_t = 0.045
 		_spawn_ghost()
 
+	# --- AEGIS 2D attack kit (replaces the old single 2D gun) ---
+	if _weapon and is_instance_valid(_weapon):
+		_weapon.call("tick", delta)
+
 	# --- Gun tracking and firing ---
-	if _gun:
+	if _gun and _weapon == null:
 		if GameManager and GameManager.is_armed(player_id) and not _is_dead:
 			_gun.visible = true
 			var mouse_pos: Vector2 = get_global_mouse_position()
@@ -796,7 +852,7 @@ func _physics_process(delta: float) -> void:
 		else:
 			_gun.visible = false
 
-	if GameManager and GameManager.is_armed(player_id) and not _is_dead:
+	if _weapon == null and GameManager and GameManager.is_armed(player_id) and not _is_dead:
 		var fire_pressed := Input.is_action_just_pressed(_act_fire) or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
 		if ai_controller and is_instance_valid(ai_controller) and ai_controller.has_method("get_virtual_input_2d"):
 			var ai_inp: Dictionary = ai_controller.call("get_virtual_input_2d")
@@ -808,6 +864,12 @@ func _physics_process(delta: float) -> void:
 func _determine_state() -> void:
 	if _is_dead:
 		_current_state = MoveState.FLOOR
+		return
+	# A wall/ceiling kick just fired: stay AIR this frame so the surface branch
+	# does not immediately overwrite the kick velocity and glue us back on.
+	if _ai_jump_air:
+		_ai_jump_air = false
+		_current_state = MoveState.AIR
 		return
 		
 	if is_on_floor():
@@ -1157,6 +1219,12 @@ func _animate_stickman(delta: float, move_dir: float, is_running: bool, is_crouc
 	_head_core.position = _current_points["head"]
 	_head_glow.position = _current_points["head"]
 	_head_core.scale.x = flip
+
+	if _reactor:
+		# Arc reactor sits on the chest, 42% of the way from neck to hip.
+		var neck_pt: Vector2 = _current_points["neck"]
+		var hip_pt: Vector2 = _current_points["hip"]
+		_reactor.position = neck_pt.lerp(hip_pt, 0.42)
 	
 	if _pouch:
 		var hip_pos = _current_points["hip"]

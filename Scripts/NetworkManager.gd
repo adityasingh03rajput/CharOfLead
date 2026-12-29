@@ -215,7 +215,8 @@ static func _base36_to_int(code: String) -> int:
 
 func _on_peer_connected(id: int) -> void:
 	remote_peer_id = id
-	rpc_id(id, "_rpc_assign_role", 3 - local_pid)
+	# Send the host's map before the guest constructs its arena.
+	rpc_id(id, "_rpc_assign_role", 3 - local_pid, GameManager.selected_map)
 	connected.emit()
 
 
@@ -233,8 +234,9 @@ func _on_peer_disconnected(_id: int) -> void:
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func _rpc_assign_role(pid: int) -> void:
+func _rpc_assign_role(pid: int, map_id: int = 0) -> void:
 	local_pid = pid
+	GameManager.selected_map = map_id
 	connected.emit()
 
 

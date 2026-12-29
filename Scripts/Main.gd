@@ -18,17 +18,1518 @@ var ai_controller: Node = null
 # Spawn positions
 const P1_3D_SPAWN := Vector3(-8, 0.9, 8)
 const P2_3D_SPAWN := Vector3(8, 0.9, -8)
-const P1_2D_SPAWN := Vector2(-300, 280)
-const P2_2D_SPAWN := Vector2(300, -280)
+const P1_2D_SPAWN := Vector2(-256, 256)   # shadow of P1_3D_SPAWN (-8, 8) at 32 px/m
+const P2_2D_SPAWN := Vector2(256, -256)   # shadow of P2_3D_SPAWN (8, -8) at 32 px/m
+
+var menu_instance: Node = null
+
+# --- COL vehicle prop (Blender-made green chassis + articulated crane, Assets/Veh_GreenCrane.glb) ---
+# Parked in the south-east corner of the 3D arena, parallel to the south wall.
+# Solid prop: players collide with it (layer 1 = walls). Kept away from both spawn
+# pads' shoulder-camera lines (P1 at (-8, 8) looks north, P2 at (8, -8) looks south)
+# so weapon aim rays are never blocked from the spawn points. `--noveh` = no prop.
+const VEH_SCENE_PATH := "res://Assets/Veh_GreenCrane.glb"
+const VEH_SPAWN_POS := Vector3(8.6, 0.0, 9.9)
+const VEH_SPAWN_YAW_DEG := 90.0
 
 func _ready() -> void:
+	# Frame cap: vsync already locks to the panel (60 Hz here), but on 120/144 Hz
+	# laptops the uncapped render loop burned a full core + GPU for nothing.
+	Engine.max_fps = 60
+	# Default 3D render scale 0.8 (1536x864 at a 1080p window): the Forward+ scene is
+	# fill-rate bound on a laptop GPU — 36% fewer pixels took the RX 6500M from
+	# ~78% to ~55% GPU with no visible loss at this art style. Pass --hires for 1.0.
+	if not ("--hires" in OS.get_cmdline_user_args()):
+		get_viewport().scaling_3d_scale = 0.8
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	var menu = (load("res://Scripts/MainMenu.gd") as GDScript).new()
-	add_child(menu)
-	menu.play_requested.connect(_start_game)
+	menu_instance = (load("res://Scripts/MainMenu.gd") as GDScript).new()
+	add_child(menu_instance)
+	menu_instance.play_requested.connect(_start_game)
+	
+	if "--test-visuals" in OS.get_cmdline_user_args() or "--test-visuals" in OS.get_cmdline_args():
+		_run_visual_test_sequence()
+
+	if "--aegis-smoke" in OS.get_cmdline_user_args() or "--aegis-smoke" in OS.get_cmdline_args():
+		_run_aegis_smoke()
+
+	if "--ai-probe" in OS.get_cmdline_user_args() or "--ai-probe" in OS.get_cmdline_args():
+		_run_ai_probe()
+
+	if "--probe-2d" in OS.get_cmdline_user_args() or "--probe-2d" in OS.get_cmdline_args():
+		_run_2d_probe()
+
+	if "--aero-probe" in OS.get_cmdline_user_args() or "--aero-probe" in OS.get_cmdline_args():
+		_run_aero_probe()
+
+	if "--clone-probe" in OS.get_cmdline_user_args() or "--clone-probe" in OS.get_cmdline_args():
+		_run_clone_probe()
+
+	if "--glue-probe" in OS.get_cmdline_user_args() or "--glue-probe" in OS.get_cmdline_args():
+		_run_glue_probe()
+	if "--glue-throw-probe" in OS.get_cmdline_user_args() or "--glue-throw-probe" in OS.get_cmdline_args():
+		_run_glue_throw_probe()
+	if "--glue-shot" in OS.get_cmdline_user_args() or "--glue-shot" in OS.get_cmdline_args():
+		_run_glue_shot()
+
+	if "--menu-probe" in OS.get_cmdline_user_args() or "--menu-probe" in OS.get_cmdline_args():
+		_run_menu_probe()
+
+	if "--cam-shot" in OS.get_cmdline_user_args() or "--cam-shot" in OS.get_cmdline_args():
+		_run_cam_shots()
+
+	if "--kp-probe" in OS.get_cmdline_user_args() or "--kp-probe" in OS.get_cmdline_args():
+		_run_kp_probe()
+
+	if "--cam-probe" in OS.get_cmdline_user_args() or "--cam-probe" in OS.get_cmdline_args():
+		_run_cam_probe()
+
+	if "--bench" in OS.get_cmdline_user_args() or "--bench" in OS.get_cmdline_args():
+		_run_bench()
+
+	if "--veh-probe" in OS.get_cmdline_user_args() or "--veh-probe" in OS.get_cmdline_args():
+		_run_veh_probe()
+
+
+func _run_visual_test_sequence() -> void:
+	await get_tree().create_timer(0.3).timeout
+	_save_screenshot("screenshot_menu.png")
+	await get_tree().create_timer(0.3).timeout
+	_start_game()
+	await get_tree().create_timer(0.5).timeout
+	_save_screenshot("screenshot_state_a_3d.png")
+	await get_tree().create_timer(0.5).timeout
+	GameManager.is_3d_mode = false
+	GameManager.mode_changed.emit(false)
+	_on_mode_changed(false)
+	await get_tree().create_timer(0.5).timeout
+	_save_screenshot("screenshot_state_b_2d.png")
+	await get_tree().create_timer(0.3).timeout
+	get_tree().quit()
+
+
+## --cam-probe: F1 -> Blue.  The camera must auto-follow Blue while he walks with the
+## numpad (turns behind his walk direction, keeps a held key straight, heading error ~0),
+## and must stop following once F1 puts it back on P1.
+func _run_cam_probe() -> void:
+	await get_tree().create_timer(0.2).timeout
+	_start_game()
+	await get_tree().create_timer(0.45).timeout
+	if GameManager.timer:
+		GameManager.timer.stop()
+	var wt = GameManager.get("_warning_timer")
+	if wt:
+		wt.stop()
+	var p1 = p1_3d
+	var p2 = p2_3d
+	var cam = env_3d.get_node_or_null("Camera3D")
+	if p1 == null or p2 == null or cam == null:
+		_slog("[CAM] FAIL no 3d bodies/camera")
+		get_tree().quit()
+		return
+	var ctrl = p2.get("ai_controller")
+	if ctrl:
+		ctrl.set_process(false)
+		ctrl.set_physics_process(false)
+	p1.set_physics_process(false)
+	# Open south lane: z from -12 to -4.5 is clear for every x.
+	p2.call("reset_state", Vector3(0.0, 0.05, -10.5))
+	p2.set("_visual_yaw", PI)
+	var rig2 = p2.call("_rig")
+	if rig2:
+		rig2.rotation.y = PI
+	cam.set("_yaw", PI)
+	await get_tree().create_timer(0.2).timeout
+	# F1 once: the camera switches to Blue.
+	cam.call("cycle_target")
+	await get_tree().create_timer(0.2).timeout
+	_slog("[CAM] f1 target_is_p2=%s yaw=%.2f vis=%.2f auto=%s" % [str(cam.get("target") == p2), float(cam.call("get_yaw")), float(p2.get("_visual_yaw")), str(cam.call("is_auto_following"))])
+	# 1) KP 8 (forward) 0.7 s: camera stays behind Blue, Blue walks straight.
+	Input.action_press("p2_up")
+	await get_tree().create_timer(0.7).timeout
+	var yaw_f: float = float(cam.call("get_yaw"))
+	var vis_f: float = float(p2.get("_visual_yaw"))
+	var auto_f: bool = bool(cam.call("is_auto_following"))
+	var p_f: Vector3 = p2.global_position
+	Input.action_release("p2_up")
+	_slog("[CAM] fwd auto=%s cam_vs_vis=%.2f moved=%.2f dz=%.2f" % [str(auto_f), rad_to_deg(wrapf(vis_f - yaw_f, -PI, PI)), Vector2(p_f.x, p_f.z).length(), p_f.z + 10.5])
+	await get_tree().create_timer(0.35).timeout
+	# 2) KP 4 (left) 1.1 s: Blue turns left of the camera and keeps a straight line while
+	#    the camera swings in behind him.
+	var yaw_a: float = float(cam.call("get_yaw"))
+	var p_a: Vector3 = p2.global_position
+	Input.action_press("p2_left")
+	await get_tree().create_timer(0.5).timeout
+	var p_m: Vector3 = p2.global_position
+	await get_tree().create_timer(0.6).timeout
+	var p_b: Vector3 = p2.global_position
+	var vis_b: float = float(p2.get("_visual_yaw"))
+	var yaw_b: float = float(cam.call("get_yaw"))
+	var auto_b: bool = bool(cam.call("is_auto_following"))
+	Input.action_release("p2_left")
+	var d1: Vector3 = p_m - p_a
+	var d2: Vector3 = p_b - p_m
+	d1.y = 0.0
+	d2.y = 0.0
+	var bend: float = rad_to_deg(d1.normalized().angle_to(d2.normalized())) if (d1.length() > 0.05 and d2.length() > 0.05) else -1.0
+	_slog("[CAM] left auto=%s turn=%.2f cam_vs_vis=%.2f bend_deg=%.2f dist=%.2f" % [str(auto_b), rad_to_deg(wrapf(vis_b - yaw_a, -PI, PI)), rad_to_deg(wrapf(vis_b - yaw_b, -PI, PI)), bend, p_b.distance_to(p_a)])
+	await get_tree().create_timer(0.4).timeout
+	# 3) KP 8 again: forward is now where the camera (behind Blue) looks.
+	var yaw_c: float = float(cam.call("get_yaw"))
+	var p_c: Vector3 = p2.global_position
+	Input.action_press("p2_up")
+	await get_tree().create_timer(0.6).timeout
+	Input.action_release("p2_up")
+	var mv: Vector3 = p2.global_position - p_c
+	mv.y = 0.0
+	var head_err: float = rad_to_deg(wrapf(atan2(-mv.x, -mv.z) - yaw_c, -PI, PI)) if mv.length() > 0.2 else 999.0
+	_slog("[CAM] fwd2 dist=%.2f heading_err=%.2f" % [mv.length(), head_err])
+	await get_tree().create_timer(0.3).timeout
+	# 4) F1 back to P1: Blue walking must no longer steer the camera.
+	cam.call("cycle_target")
+	await get_tree().create_timer(0.15).timeout
+	p2.call("reset_state", Vector3(0.0, 0.05, -10.5))
+	p2.set("_visual_yaw", PI)
+	await get_tree().create_timer(0.15).timeout
+	var yaw_d: float = float(cam.call("get_yaw"))
+	Input.action_press("p2_up")
+	await get_tree().create_timer(0.5).timeout
+	var auto_d: bool = bool(cam.call("is_auto_following"))
+	Input.action_release("p2_up")
+	_slog("[CAM] back_to_p1 target_is_p1=%s auto=%s dyaw=%.2f" % [str(cam.get("target") == p1), str(auto_d), wrapf(float(cam.call("get_yaw")) - yaw_d, -PI, PI)])
+	_slog("[CAM] DONE")
+	get_tree().quit()
+
+
+## --menu-probe: the main menu must stay inside the window.  The controls legend
+## used to widen the nav panel (and the START button) far past the right edge.
+func _run_menu_probe() -> void:
+	for i in 4:
+		await get_tree().process_frame
+	var vp: Vector2 = get_viewport().get_visible_rect().size
+	var max_r: float = 0.0
+	var max_b: float = 0.0
+	var worst: String = ""
+	var n_lbl: int = 0
+	var n_wrap: int = 0
+	var stack: Array = [menu_instance]
+	while not stack.is_empty():
+		var n = stack.pop_back()
+		if n is Control and not (n is TextureRect) and not (n is ColorRect):
+			var c := n as Control
+			var right: float = c.global_position.x + c.size.x
+			max_b = maxf(max_b, c.global_position.y + c.size.y)
+			if right > max_r:
+				max_r = right
+				var ct = c.get("text")
+				var cts: String = ct if ct is String else ""
+				worst = "%s '%s'" % [c.get_class(), cts.substr(0, 26)]
+		if n is Label:
+			n_lbl += 1
+			if (n as Label).autowrap_mode != TextServer.AUTOWRAP_OFF:
+				n_wrap += 1
+		for ch in n.get_children():
+			stack.append(ch)
+	_slog("[MENU] viewport=%.0fx%.0f widest_right=%.0f max_bottom=%.0f (%s) labels=%d wrapped=%d fits_x=%s fits_y=%s" % [vp.x, vp.y, max_r, max_b, worst, n_lbl, n_wrap, str(max_r <= vp.x + 1.0), str(max_b <= vp.y + 1.0)])
+	_slog("[MENU] DONE")
+	get_tree().quit()
+
+
+func _kp_key(code: int, down: bool) -> void:
+	var ev := InputEventKey.new()
+	ev.keycode = code
+	ev.physical_keycode = code
+	ev.pressed = down
+	Input.parse_input_event(ev)
+
+
+func _kp_key_raw(kc: int, phys: int, down: bool) -> void:
+	# Real numpad-with-NumLock-OFF event: arrow keycode + KP physical code.
+	var ev := InputEventKey.new()
+	ev.keycode = kc
+	ev.physical_keycode = phys
+	ev.pressed = down
+	Input.parse_input_event(ev)
+
+
+func _kp_snap(cam, p1, p2) -> Dictionary:
+	var d: Dictionary = {}
+	d["p2_pos"] = p2.global_position.snapped(Vector3.ONE * 0.01)
+	d["p2_vel"] = p2.velocity.snapped(Vector3.ONE * 0.01)
+	d["p2_yaw"] = snappedf(float(p2.get("_visual_yaw")), 0.01)
+	d["p1_pos"] = p1.global_position.snapped(Vector3.ONE * 0.01)
+	d["p1_yaw"] = snappedf(float(p1.get("_visual_yaw")), 0.01)
+	d["p2d_pos"] = p2_2d.global_position.snapped(Vector2.ONE * 0.1)
+	d["p1d_pos"] = p1_2d.global_position.snapped(Vector2.ONE * 0.1)
+	d["cam_yaw"] = snappedf(float(cam.call("get_yaw")), 0.001)
+	d["cam_pitch"] = snappedf(float(cam.get("_pitch")), 0.001)
+	d["p2_crouch"] = bool(p2.call("_get_crouch_input"))
+	d["cam_pos"] = cam.global_position.snapped(Vector3.ONE * 0.01)
+	d["cam_target"] = str(cam.get("target"))
+	d["cam_follow"] = bool(cam.call("is_auto_following"))
+	d["ant_size"] = str(p2.get("_ant").get("size")) if p2.get("_ant") != null else "?"
+	d["hp"] = [GameManager.get_health(1), GameManager.get_health(2)]
+	return d
+
+
+## --kp-probe: real KP 8 / 4 / 6 / 2 key events on 3D Blue with the camera on Blue (F1); logs every state change.
+func _run_kp_probe() -> void:
+	await get_tree().create_timer(0.2).timeout
+	_start_game()
+	await get_tree().create_timer(0.5).timeout
+	if GameManager.timer:
+		GameManager.timer.stop()
+	var wt = GameManager.get("_warning_timer")
+	if wt:
+		wt.stop()
+	var p1 = p1_3d
+	var p2 = p2_3d
+	var cam = env_3d.get_node_or_null("Camera3D")
+	if p1 == null or p2 == null or cam == null:
+		_slog("[KP] FAIL no bodies")
+		get_tree().quit()
+		return
+	var ctrl = p2.get("ai_controller")
+	if ctrl:
+		ctrl.set_process(false)
+		ctrl.set_physics_process(false)
+	p1.set_physics_process(false)
+	p2.call("reset_state", Vector3(0.0, 0.05, -10.5))
+	p2.set("_visual_yaw", PI)
+	var rig2 = p2.call("_rig")
+	if rig2:
+		rig2.rotation.y = PI
+	cam.set("_yaw", PI)
+	await get_tree().create_timer(0.2).timeout
+	cam.call("cycle_target")
+	await get_tree().create_timer(0.25).timeout
+	_slog("[KP] start target=%s follow=%s" % [str(cam.get("target")), str(cam.call("is_auto_following"))])
+	_slog("[KP] enum KP0=%d KP2=%d KP3=%d KP4=%d KP5=%d KP6=%d KP7=%d KP8=%d" % [KEY_KP_0, KEY_KP_2, KEY_KP_3, KEY_KP_4, KEY_KP_5, KEY_KP_6, KEY_KP_7, KEY_KP_8])
+	for act in ["p2_up", "p2_down", "p2_left", "p2_right", "p2_jump", "p2_fire"]:
+		var codes: Array = []
+		for ev in InputMap.action_get_events(act):
+			if ev is InputEventKey:
+				codes.append(int((ev as InputEventKey).physical_keycode))
+		_slog("[KP] action %s -> %s" % [act, str(codes)])
+	var keys := [["KP8", KEY_KP_8, "p2_up", "ui_up"], ["KP4", KEY_KP_4, "p2_left", "ui_left"], ["KP6", KEY_KP_6, "p2_right", "ui_right"], ["KP5", KEY_KP_5, "p2_down", "ui_down"], ["KP2", KEY_KP_2, "p2_crouch?", "ui_down?"]]
+	for kdef in keys:
+		p2.call("reset_state", Vector3(0.0, 0.05, -10.5))
+		p2.set("_visual_yaw", PI)
+		if rig2:
+			rig2.rotation.y = PI
+		cam.set("_yaw", PI)
+		cam.set("_pitch", -0.066)
+		await get_tree().create_timer(0.45).timeout
+		var a: Dictionary = _kp_snap(cam, p1, p2)
+		_kp_key(int(kdef[1]), true)
+		await get_tree().create_timer(0.05).timeout
+		var acts: Dictionary = {}
+		for act in ["p2_up", "p2_left", "p2_right", "p2_down", "ui_up", "ui_left", "ui_right", "ui_down", "p1_up", "p1_left", "p1_right", "p1_down"]:
+			if Input.is_action_pressed(act):
+				acts[act] = true
+		await get_tree().create_timer(0.55).timeout
+		var b2: Dictionary = _kp_snap(cam, p1, p2)
+		_kp_key(int(kdef[1]), false)
+		await get_tree().create_timer(0.35).timeout
+		var changed: Array = []
+		for k in a.keys():
+			if str(a[k]) != str(b2[k]):
+				changed.append("%s: %s -> %s" % [k, str(a[k]), str(b2[k])])
+		_slog("[KP] %s (%s) actions=%s | changed: %s" % [str(kdef[0]), str(kdef[2]), str(acts.keys()), " ; ".join(changed)])
+	# NumLock OFF on a real numpad (Windows): the key reports the ARROW keycode with the KP
+	# physical code.  KP 2 must only crouch Blue - it must never tilt the camera.
+	var arrow_keys := [["KP2_nloff", KEY_DOWN, KEY_KP_2], ["KP8_nloff", KEY_UP, KEY_KP_8], ["KP4_nloff", KEY_LEFT, KEY_KP_4], ["KP6_nloff", KEY_RIGHT, KEY_KP_6], ["ARROW_DOWN_real", KEY_DOWN, KEY_DOWN], ["ARROW_LEFT_real", KEY_LEFT, KEY_LEFT], ["ARROW_UP_real", KEY_UP, KEY_UP], ["ARROW_RIGHT_real", KEY_RIGHT, KEY_RIGHT]]
+	for kd in arrow_keys:
+		p2.call("reset_state", Vector3(0.0, 0.05, -10.5))
+		p2.set("_visual_yaw", PI)
+		if rig2:
+			rig2.rotation.y = PI
+		cam.set("_yaw", PI)
+		cam.set("_pitch", -0.066)
+		await get_tree().create_timer(0.45).timeout
+		var a3: Dictionary = _kp_snap(cam, p1, p2)
+		_kp_key_raw(int(kd[1]), int(kd[2]), true)
+		await get_tree().create_timer(0.05).timeout
+		var acts3: Dictionary = {}
+		for act in ["p2_up", "p2_left", "p2_right", "p2_down", "ui_up", "ui_left", "ui_right", "ui_down"]:
+			if Input.is_action_pressed(act):
+				acts3[act] = true
+		await get_tree().create_timer(0.65).timeout
+		var b3: Dictionary = _kp_snap(cam, p1, p2)
+		_kp_key_raw(int(kd[1]), int(kd[2]), false)
+		await get_tree().create_timer(0.35).timeout
+		var ch3: Array = []
+		for k in a3.keys():
+			if str(a3[k]) != str(b3[k]):
+				ch3.append("%s: %s -> %s" % [k, str(a3[k]), str(b3[k])])
+		_slog("[KP] %s actions=%s | changed: %s" % [str(kd[0]), str(acts3.keys()), " ; ".join(ch3)])
+	_slog("[KP] DONE")
+	get_tree().quit()
+
+
+## --cam-shot (windowed): screenshots of the 3D camera on Red (P1) and on Blue (P2), walking.
+func _run_cam_shots() -> void:
+	await get_tree().create_timer(0.3).timeout
+	_start_game()
+	await get_tree().create_timer(0.6).timeout
+	if GameManager.timer:
+		GameManager.timer.stop()
+	var wt = GameManager.get("_warning_timer")
+	if wt:
+		wt.stop()
+	var p2 = p2_3d
+	var cam = env_3d.get_node_or_null("Camera3D")
+	if p2 == null or cam == null:
+		_slog("[CSHOT] FAIL")
+		get_tree().quit()
+		return
+	var ctrl = p2.get("ai_controller")
+	if ctrl:
+		ctrl.set_process(false)
+		ctrl.set_physics_process(false)
+	_slog("[CSHOT] start target_is_p2=%s yaw=%.2f" % [str(cam.get("target") == p2), float(cam.call("get_yaw"))])
+	# 1) Red (P1) with his normal camera, holding W.
+	Input.action_press("p1_up")
+	await get_tree().create_timer(0.55).timeout
+	await _smoke_shot("_cshot_red_fwd")
+	Input.action_release("p1_up")
+	await get_tree().create_timer(0.5).timeout
+	# 2) Red holding D (strafe right): the camera must NOT turn.
+	var yr0: float = float(cam.call("get_yaw"))
+	Input.action_press("p1_right")
+	await get_tree().create_timer(0.55).timeout
+	await _smoke_shot("_cshot_red_right")
+	Input.action_release("p1_right")
+	_slog("[CSHOT] red_strafe dyaw=%.2f" % wrapf(float(cam.call("get_yaw")) - yr0, -PI, PI))
+	await get_tree().create_timer(0.5).timeout
+	# 3) F1 -> Blue, holding KP 8.
+	cam.call("cycle_target")
+	await get_tree().create_timer(0.25).timeout
+	var yb0: float = float(cam.call("get_yaw"))
+	Input.action_press("p2_up")
+	await get_tree().create_timer(0.55).timeout
+	await _smoke_shot("_cshot_blue_fwd")
+	_slog("[CSHOT] blue_fwd auto=%s dyaw=%.2f" % [str(cam.call("is_auto_following")), wrapf(float(cam.call("get_yaw")) - yb0, -PI, PI)])
+	await get_tree().create_timer(0.5).timeout
+	await _smoke_shot("_cshot_blue_fwd2")
+	Input.action_release("p2_up")
+	await get_tree().create_timer(0.4).timeout
+	# 4) Blue holding KP 4 (left).
+	var yl0: float = float(cam.call("get_yaw"))
+	Input.action_press("p2_left")
+	await get_tree().create_timer(0.55).timeout
+	await _smoke_shot("_cshot_blue_left")
+	_slog("[CSHOT] blue_left auto=%s dyaw=%.2f" % [str(cam.call("is_auto_following")), wrapf(float(cam.call("get_yaw")) - yl0, -PI, PI)])
+	Input.action_release("p2_left")
+	await get_tree().create_timer(0.4).timeout
+	_slog("[CSHOT] DONE")
+	get_tree().quit()
+
+func _run_glue_shot() -> void:
+	await get_tree().create_timer(0.3).timeout
+	_start_game()
+	await get_tree().create_timer(0.7).timeout
+	if GameManager.timer:
+		GameManager.timer.stop()
+	var wt = GameManager.get("_warning_timer")
+	if wt:
+		wt.stop()
+	var p1 = p1_3d
+	var p2 = p2_3d
+	var cam = env_3d.get_node_or_null("Camera3D")
+	if p1 == null or p2 == null or cam == null:
+		_slog("[GSHOT] FAIL")
+		get_tree().quit()
+		return
+	for g in get_tree().get_nodes_in_group("glue_walls_3d"):
+		if is_instance_valid(g):
+			g.call("shatter")
+	p1.global_position = Vector3(-2.2, 0.05, -11.0)
+	p2.global_position = Vector3(0.0, 0.05, -4.6)
+	p1.velocity = Vector3.ZERO
+	p2.velocity = Vector3.ZERO
+	if cam.get("target") != p2:
+		cam.call("cycle_target")
+	await get_tree().create_timer(0.35).timeout
+	cam.set("_yaw", 0.0)
+	cam.set("_pitch", -0.22)
+	await get_tree().create_timer(0.3).timeout
+	p2.set("_glue_cd", 0.0)
+	p2.call("_plant_glue_wall_at_cursor")
+	await get_tree().create_timer(0.9).timeout
+	await _smoke_shot("_glueshot_1_fresh")
+	var ws: Array = get_tree().get_nodes_in_group("glue_walls_3d")
+	_slog("[GSHOT] walls=%d" % ws.size())
+	if ws.size() > 0:
+		ws[0].call("damage_wall", 118.0)
+	await get_tree().create_timer(0.5).timeout
+	await _smoke_shot("_glueshot_2_cracked")
+	if ws.size() > 0:
+		ws[0].call("damage_wall", 160.0)
+	await get_tree().create_timer(0.22).timeout
+	await _smoke_shot("_glueshot_3_broken")
+	_slog("[GSHOT] DONE")
+	get_tree().quit()
+
+
+
+func _run_glue_probe() -> void:
+	await get_tree().create_timer(0.2).timeout
+	_start_game()
+	await get_tree().create_timer(0.45).timeout
+	if GameManager.timer:
+		GameManager.timer.stop()
+	var wt = GameManager.get("_warning_timer")
+	if wt:
+		wt.stop()
+	var p1 = p1_3d
+	var p2 = p2_3d
+	if p1 == null or p2 == null:
+		_slog("[GLUE] FAIL no 3d bodies")
+		get_tree().quit()
+		return
+	var ctrl = p2.get("ai_controller")
+	if ctrl:
+		ctrl.set_process(false)
+		ctrl.set_physics_process(false)
+	var cam = env_3d.get_node_or_null("Camera3D")
+	for g in get_tree().get_nodes_in_group("glue_walls_3d"):
+		if is_instance_valid(g):
+			g.call("shatter")
+	await get_tree().create_timer(0.35).timeout
+	# ── 1) F5 placement: the wall pops up in FRONT of Blue along the camera's look dir ──
+	p1.global_position = Vector3(0.0, 0.05, -11.0)
+	p2.global_position = Vector3(0.0, 0.05, -5.5)
+	p1.velocity = Vector3.ZERO
+	p2.velocity = Vector3.ZERO
+	if cam and cam.get("target") != p2:
+		cam.call("cycle_target")
+	await get_tree().create_timer(0.3).timeout
+	if cam:
+		cam.set("_yaw", 0.0)
+		cam.set("_pitch", -0.12)
+	await get_tree().create_timer(0.2).timeout
+	var want: Vector3 = p2.global_position + Vector3(0.0, 0.0, -3.2)
+	if cam:
+		var cf: Vector3 = -cam.global_transform.basis.z
+		var fd := Vector3(cf.x, 0.0, cf.z)
+		if fd.length_squared() > 0.0001:
+			want = p2.global_position + fd.normalized() * 3.2
+	p2.set("_glue_cd", 0.0)
+	p2.call("_plant_glue_wall_at_cursor")
+	await get_tree().create_timer(0.35).timeout
+	var walls: Array = get_tree().get_nodes_in_group("glue_walls_3d")
+	if walls.is_empty():
+		_slog("[GLUE] front_place walls=0 -> FAIL")
+		_slog("[GLUE] DONE fail")
+		get_tree().quit()
+		return
+	var wall = walls[0]
+	_slog("[GLUE] front_place walls=%d p2=%s wall=%s want=%s err=%.2f" % [walls.size(), str(p2.global_position.snapped(Vector3.ONE * 0.01)), str((wall as Node3D).global_position.snapped(Vector3.ONE * 0.01)), str(want.snapped(Vector3.ONE * 0.01)), (wall as Node3D).global_position.distance_to(want)])
+	_slog("[GLUE] wall hp=%.0f life=%.1f" % [float(wall.get("hp")), float(wall.get("life"))])
+	# ── 2) cover blocks Iron Man's ray; shooting the wall chips durability, never Blue ──
+	var wpn = p1.get("_weapon")
+	var from: Vector3 = p1.global_position + Vector3(0.0, 1.2, 0.0)
+	var to: Vector3 = p2.global_position + Vector3(0.0, 1.0, 0.0)
+	var res: Dictionary = wpn.call("_ray", from, to)
+	var col = res.get("collider")
+	_slog("[GLUE] ray_blocked=%s is_wall_body=%s" % [str(not res.is_empty()), str(col == wall.get("body"))])
+	var hp0: float = float(wall.get("hp"))
+	var blue0: float = float(GameManager.get_health(2))
+	var hit_ok: bool = bool(wpn.call("_try_damage", res, 80.0, "pulse"))
+	var hp1: float = float(wall.get("hp"))
+	var blue1: float = float(GameManager.get_health(2))
+	_slog("[GLUE] shot_on_wall landed=%s hp %.0f->%.0f (expect -60) blue_hp %.0f->%.0f (must not change)" % [str(hit_ok), hp0, hp1, blue0, blue1])
+	var st_after_shot: int = int(wall.get("_crack_stage"))
+	wall.call("damage_wall", 70.0)
+	var st2: int = int(wall.get("_crack_stage"))
+	wall.call("damage_wall", 60.0)
+	var st3: int = int(wall.get("_crack_stage"))
+	var crk: Array = wall.get("_cracks")
+	var shown: int = 0
+	for c in crk:
+		if c is Node3D and (c as Node3D).visible:
+			shown += 1
+	_slog("[GLUE] cracks stages %d -> %d -> %d (hp=%.0f) crack_lines_visible=%d" % [st_after_shot, st2, st3, float(wall.get("hp")), shown])
+	# ── 3) durability gone -> shatters, shots pass through again ──
+	wall.call("damage_wall", 50.0)
+	await get_tree().create_timer(0.45).timeout
+	var res2: Dictionary = wpn.call("_ray", from, to)
+	var col2 = res2.get("collider")
+	_slog("[GLUE] broken=%s walls=%d ray_free=%s col2=%s" % [str(not is_instance_valid(wall)), get_tree().get_nodes_in_group("glue_walls_3d").size(), str(col2 == p2), str(col2)])
+	# ── 4) glue twist: an enemy touching the gel is slowed ──
+	p2.set("_glue_cd", 0.0)
+	p2.call("plant_glue_wall_at", Vector3(0.0, 0.0, -8.2))
+	await get_tree().create_timer(0.3).timeout
+	var w2: Array = get_tree().get_nodes_in_group("glue_walls_3d")
+	var oldest = w2[0] if w2.size() > 0 else null
+	var oldest_was_valid: bool = oldest != null and is_instance_valid(oldest)
+	p1.global_position = Vector3(0.0, 0.05, -8.2)
+	p1.velocity = Vector3.ZERO
+	await get_tree().create_timer(0.25).timeout
+	_slog("[GLUE] glued_p1 glue_t=%.2f" % float(p1.get("glue_t")))
+	p1.global_position = P1_3D_SPAWN
+	await get_tree().create_timer(0.1).timeout
+	# ── 5) Free Fire cap: 3 walls alive, the 4th shatters the oldest ──
+	for i in 3:
+		p2.set("_glue_cd", 0.0)
+		p2.call("plant_glue_wall_at", Vector3(-2.0 + float(i) * 2.0, 0.0, -8.2))
+		await get_tree().create_timer(0.08).timeout
+	await get_tree().create_timer(0.45).timeout
+	var alive: Array = get_tree().get_nodes_in_group("glue_walls_3d")
+	var alive_info: Array = []
+	for aw in alive:
+		alive_info.append("%s@%s hp=%.0f born=%d" % [str(aw.name), str((aw as Node3D).global_position.snapped(Vector3.ONE * 0.1)), float(aw.get("hp")), int(aw.get("born"))])
+	_slog("[GLUE] cap_after_4_plants alive=%d (cap 3) oldest_gone=%s (was_live=%s)" % [alive.size(), str(oldest_was_valid and not is_instance_valid(oldest)), str(oldest_was_valid)])
+	_slog("[GLUE] alive: %s" % " | ".join(alive_info))
+	# ── 6) natural melt ──
+	var melting = alive[0] if alive.size() > 0 else null
+	if melting != null:
+		melting.set("life", 0.35)
+	await get_tree().create_timer(1.0).timeout
+	_slog("[GLUE] expired=%s" % str(melting == null or not is_instance_valid(melting)))
+	_slog("[GLUE] DONE")
+	get_tree().quit()
+
+
+## --clone-probe: P2's idle clones are decoys - a weapon hit pops the clone
+## and never leaks into Blue's HP, and the AI must not plant a double as a
+## reaction to being attacked.
+func _clone_count_p2(p2: Node) -> int:
+	var n := 0
+	for c in get_tree().get_nodes_in_group("p2_body_3d"):
+		if c != p2 and is_instance_valid(c) and bool(c.get("is_idle_clone")):
+			n += 1
+	return n
+
+
+func _run_clone_probe() -> void:
+	await get_tree().create_timer(0.2).timeout
+	_start_game()
+	await get_tree().create_timer(0.45).timeout
+	if GameManager.timer:
+		GameManager.timer.stop()
+	var wt = GameManager.get("_warning_timer")
+	if wt:
+		wt.stop()
+	var p1 = p1_3d
+	var p2 = p2_3d
+	if p1 == null or p2 == null:
+		_slog("[CLONE] FAIL no 3d bodies")
+		get_tree().quit()
+		return
+	var ctrl = p2.get("ai_controller")
+	if ctrl:
+		ctrl.set_process(false)
+	var sh = p2.get("_shield")
+	if sh and is_instance_valid(sh):
+		sh.set_process(false)
+		sh.set_physics_process(false)
+	sh.set("field_t", 0.0)
+	sh.set("guard_held", false)
+	sh.set("invuln", 0.0)
+	GameManager._health[2] = 100.0
+	p2.set("_implant_cd", 0.0)
+	p2.call("_implant_clone", Vector3(p2.global_position.x + 3.5, 0.9, p2.global_position.z))
+	await get_tree().create_timer(0.2).timeout
+	var clone = null
+	for c in get_tree().get_nodes_in_group("p2_body_3d"):
+		if c != p2 and bool(c.get("is_idle_clone")):
+			clone = c
+	if clone == null:
+		_slog("[CLONE] FAIL no clone planted")
+		get_tree().quit()
+		return
+	var wpn = p1.get("_weapon")
+	var hit := {"collider": clone, "position": clone.global_position + Vector3(0.0, 1.0, 0.0), "normal": Vector3.UP}
+	var landed: bool = bool(wpn.call("_try_damage", hit, 35.0, "probe"))
+	await get_tree().create_timer(0.15).timeout
+	_slog("[CLONE] ray_on_clone landed=%s clone_gone=%s hp=%.1f" % [str(landed), str(not is_instance_valid(clone)), GameManager.get_health(2)])
+	p2.set("_implant_cd", 0.0)
+	p2.call("_implant_clone", Vector3(p2.global_position.x + 3.5, 0.9, p2.global_position.z))
+	await get_tree().create_timer(0.2).timeout
+	var clone2 = null
+	for c in get_tree().get_nodes_in_group("p2_body_3d"):
+		if c != p2 and bool(c.get("is_idle_clone")):
+			clone2 = c
+	var hp_pre: float = GameManager.get_health(2)
+	var aoe_clone: bool = bool(wpn.call("_proximity_sphere", clone2.global_position + Vector3(0.0, 1.0, 0.0), 1.6, 30.0, "probe"))
+	_slog("[CLONE] aoe_on_clone hit=%s hp=%.1f" % [str(aoe_clone), GameManager.get_health(2)])
+	var aoe_real: bool = bool(wpn.call("_proximity_sphere", p2.global_position + Vector3(0.0, 1.0, 0.0), 1.6, 30.0, "probe"))
+	_slog("[CLONE] aoe_on_real hit=%s hp=%.1f (pre=%.1f)" % [str(aoe_real), GameManager.get_health(2), hp_pre])
+	if ctrl:
+		ctrl.set("_clone_timer", 0.0)
+		ctrl.set("_virt_clone_pos", null)
+		ctrl.set("_hurt_timer", 2.5)
+		ctrl.call("_maybe_plant_clone_3d", p2.global_position + Vector3(2.5, 0.0, 0.0))
+		var blocked: bool = ctrl.get("_virt_clone_pos") == null
+		ctrl.set("_hurt_timer", 0.0)
+		ctrl.set("_clone_timer", 0.0)
+		var los: bool = bool(ctrl.call("_has_line_of_sight_3d"))
+		ctrl.call("_maybe_plant_clone_3d", p2.global_position + Vector3(2.5, 0.0, 0.0))
+		_slog("[CLONE] ai_hurt_blocked=%s los=%s seen_planted=%s" % [str(blocked), str(los), str(ctrl.get("_virt_clone_pos") != null)])
+	# Input gate: P1's LMB fire must never plant for Blue; P2's KP 1 must.
+	for c in get_tree().get_nodes_in_group("p2_body_3d"):
+		if c != p2 and is_instance_valid(c) and bool(c.get("is_idle_clone")):
+			c.call("_dispel_clone")
+	await get_tree().create_timer(0.25).timeout
+	p2.set("_implant_cd", 0.0)
+	var n0: int = _clone_count_p2(p2)
+	var ev_lmb := InputEventMouseButton.new()
+	ev_lmb.button_index = MOUSE_BUTTON_LEFT
+	ev_lmb.pressed = true
+	Input.parse_input_event(ev_lmb)
+	await get_tree().create_timer(0.3).timeout
+	var n1: int = _clone_count_p2(p2)
+	ev_lmb = InputEventMouseButton.new()
+	ev_lmb.button_index = MOUSE_BUTTON_LEFT
+	ev_lmb.pressed = false
+	Input.parse_input_event(ev_lmb)
+	var ev_kp := InputEventKey.new()
+	ev_kp.keycode = KEY_KP_1
+	ev_kp.physical_keycode = KEY_KP_1
+	ev_kp.pressed = true
+	Input.parse_input_event(ev_kp)
+	await get_tree().create_timer(0.3).timeout
+	var n2: int = _clone_count_p2(p2)
+	ev_kp = InputEventKey.new()
+	ev_kp.keycode = KEY_KP_1
+	ev_kp.physical_keycode = KEY_KP_1
+	ev_kp.pressed = false
+	Input.parse_input_event(ev_kp)
+	_slog("[CLONE] input_gate lmb_planted=%d kp1_planted=%d cam=%s" % [n1 - n0, n2 - n1, str(get_viewport().get_camera_3d() != null)])
+	_slog("[CLONE] DONE")
+	get_tree().quit()
+
+
+## --aero-probe: regression probe for the AEGIS air maneuvers (P1 / Iron Man).
+## Drives the physical keys (V flip, D+V corkscrew, U loop, Z reversal, B dash, Alt drift)
+## and logs mode / velocity / rig pose / camera yaw so the port stays honest.
+func _aero_key(code: int, down: bool) -> void:
+	var ev := InputEventKey.new()
+	ev.keycode = code
+	ev.physical_keycode = code
+	ev.pressed = down
+	Input.parse_input_event(ev)
+
+
+func _run_aero_probe() -> void:
+	await get_tree().create_timer(0.2).timeout
+	_start_game()
+	await get_tree().create_timer(0.45).timeout
+	if GameManager.timer:
+		GameManager.timer.stop()
+	var wt = GameManager.get("_warning_timer")
+	if wt:
+		wt.stop()
+	if p2_3d:
+		p2_3d.set_physics_process(false)
+	var p1 = p1_3d
+	var cam = env_3d.get_node_or_null("Camera3D")
+	p1.call("reset_state", P1_3D_SPAWN)
+	p1.global_position = Vector3(P1_3D_SPAWN.x, 14.0, P1_3D_SPAWN.z)
+	p1.call("_set_flying", true, false)
+	await get_tree().create_timer(0.3).timeout
+	var rig = p1.call("_rig")
+	# 1) V — front flip
+	_aero_key(KEY_V, true)
+	await get_tree().create_timer(0.08).timeout
+	_aero_key(KEY_V, false)
+	await get_tree().create_timer(0.28).timeout
+	_slog("[AERO] flip mode=%s pitch=%.2f roll=%.2f vy=%.2f rig_x=%.2f rig_z=%.2f" % [str(p1.get("_mv_mode")), float(p1.get("_mv_pitch")), float(p1.get("_mv_roll")), p1.velocity.y, (rig.rotation.x if rig else 0.0), (rig.rotation.z if rig else 0.0)])
+	await get_tree().create_timer(0.75).timeout
+	_slog("[AERO] flip_end mode=%s pitch=%.2f rig_x=%.2f" % [str(p1.get("_mv_mode")), float(p1.get("_mv_pitch")), (rig.rotation.x if rig else 0.0)])
+	# 2) D + V — corkscrew
+	var cx0: float = p1.global_position.x
+	var cy0: float = p1.global_position.y
+	_aero_key(KEY_D, true)
+	await get_tree().create_timer(0.06).timeout
+	_aero_key(KEY_V, true)
+	await get_tree().create_timer(0.08).timeout
+	_aero_key(KEY_V, false)
+	await get_tree().create_timer(0.42).timeout
+	_slog("[AERO] cork mode=%s roll=%.2f roll_rig=%.2f roll_s=%.2f dx=%.2f dy=%.2f v=%.2f" % [str(p1.get("_mv_mode")), float(p1.get("_mv_roll")), (rig.rotation.z if rig else 0.0), float(p1.get("_roll_z")), p1.global_position.x - cx0, p1.global_position.y - cy0, p1.velocity.length()])
+	await get_tree().create_timer(0.6).timeout
+	_aero_key(KEY_D, false)
+	_slog("[AERO] cork_end mode=%s dx=%.2f" % [str(p1.get("_mv_mode")), p1.global_position.x - cx0])
+	# 3) U — vertical loop
+	await get_tree().create_timer(0.3).timeout
+	var ly0: float = p1.global_position.y
+	_aero_key(KEY_U, true)
+	await get_tree().create_timer(0.08).timeout
+	_aero_key(KEY_U, false)
+	await get_tree().create_timer(1.14).timeout
+	_slog("[AERO] loop apex mode=%s dy=%.2f radius=%.2f rig_x=%.2f roll_s=%.2f rig_z=%.2f" % [str(p1.get("_mv_mode")), p1.global_position.y - ly0, float(p1.get("_mv_radius")), (rig.rotation.x if rig else 0.0), float(p1.get("_roll_z")), (rig.rotation.z if rig else 0.0)])
+	await get_tree().create_timer(1.45).timeout
+	_slog("[AERO] loop_end mode=%s dy=%.2f rig_x=%.2f rig_z=%.2f roll=%.2f" % [str(p1.get("_mv_mode")), p1.global_position.y - ly0, (rig.rotation.x if rig else 0.0), (rig.rotation.z if rig else 0.0), float(p1.get("_mv_roll"))])
+	# 4) Z — reversal (camera + suit swing 180°)
+	var yaw0: float = float(cam.call("get_yaw")) if cam else 0.0
+	var vyaw0: float = float(p1.get("_visual_yaw"))
+	_aero_key(KEY_Z, true)
+	await get_tree().create_timer(0.08).timeout
+	_aero_key(KEY_Z, false)
+	await get_tree().create_timer(0.2).timeout
+	_slog("[AERO] rev_mid mode=%s pitch=%.2f" % [str(p1.get("_mv_mode")), float(p1.get("_mv_pitch"))])
+	await get_tree().create_timer(0.62).timeout
+	_slog("[AERO] rev_end mode=%s dyaw=%.2f dvis=%.2f delay=%.2f" % [str(p1.get("_mv_mode")), wrapf((float(cam.call("get_yaw")) if cam else 0.0) - yaw0, -PI, PI), wrapf(float(p1.get("_visual_yaw")) - vyaw0, -PI, PI), float(p1.get("_mv_delay"))])
+	# 5) B — air dash (blocked during the reversal lockout, then fires)
+	await get_tree().create_timer(0.5).timeout
+	var dp0: Vector3 = p1.global_position
+	_aero_key(KEY_B, true)
+	await get_tree().create_timer(0.08).timeout
+	_aero_key(KEY_B, false)
+	await get_tree().create_timer(0.14).timeout
+	_slog("[AERO] dash mode=%s speed=%.2f" % [str(p1.get("_mv_mode")), p1.velocity.length()])
+	await get_tree().create_timer(0.5).timeout
+	_slog("[AERO] dash_end mode=%s dist=%.2f delay=%.2f" % [str(p1.get("_mv_mode")), p1.global_position.distance_to(dp0), float(p1.get("_mv_delay"))])
+	# 6) Alt (hold) — drift air brake
+	await get_tree().create_timer(0.6).timeout
+	var sp0: float = Vector2(p1.velocity.x, p1.velocity.z).length()
+	_aero_key(KEY_ALT, true)
+	await get_tree().create_timer(0.7).timeout
+	_slog("[AERO] drift drift=%.2f speed=%.2f (from %.2f) rig_x=%.2f rig_z=%.2f" % [float(p1.get("_mv_drift")), Vector2(p1.velocity.x, p1.velocity.z).length(), sp0, (rig.rotation.x if rig else 0.0), (rig.rotation.z if rig else 0.0)])
+	_aero_key(KEY_ALT, false)
+	await get_tree().create_timer(0.4).timeout
+	_slog("[AERO] drift_end drift=%.2f" % [float(p1.get("_mv_drift"))])
+	# 7) V on foot → launches into flight
+	p1.call("_set_flying", false)
+	p1.global_position = Vector3(P1_3D_SPAWN.x, 0.95, P1_3D_SPAWN.z)
+	p1.velocity = Vector3.ZERO
+	await get_tree().create_timer(0.6).timeout
+	_slog("[AERO] on_foot flying=%s on_floor=%s" % [str(p1.call("is_flying")), str(p1.is_on_floor())])
+	_aero_key(KEY_V, true)
+	await get_tree().create_timer(0.08).timeout
+	_aero_key(KEY_V, false)
+	await get_tree().create_timer(0.22).timeout
+	_slog("[AERO] ground_flip flying=%s mode=%s y=%.2f vy=%.2f" % [str(p1.call("is_flying")), str(p1.get("_mv_mode")), p1.global_position.y, p1.velocity.y])
+	await get_tree().create_timer(0.9).timeout
+	_slog("[AERO] DONE")
+	_dump_smoke()
+	get_tree().quit()
+
+
+func _run_aegis_smoke() -> void:
+	await get_tree().create_timer(0.2).timeout
+	_start_game()
+	await get_tree().create_timer(0.4).timeout
+	# Keep the arena in State A (3D) for the whole test: the automatic
+	# dimension-swap timer would otherwise fire mid-run and flip the view to 2D.
+	if GameManager.timer:
+		GameManager.timer.stop()
+	var wt = GameManager.get("_warning_timer")
+	if wt:
+		wt.stop()
+	var cam = env_3d.get_node_or_null("Camera3D")
+	_slog(str("[SMOKE] cam=") + str(cam != null) + str(" script=") + str((cam.get_script().resource_path if cam and cam.get_script() else "none")))
+	_slog(str("[SMOKE] cam_target=") + str((cam.get("target") if cam else null)) + str(" fov=") + str((cam.fov if cam else 0.0)) + str(" pos=") + str((cam.global_position if cam else Vector3.ZERO)))
+	_slog(str("[SMOKE] p1=") + str(p1_3d) + str(" iron=") + str((p1_3d.get("_is_iron_man") if p1_3d else null)) + str(" suit=") + str((p1_3d.get("_suit") if p1_3d else null)))
+	_slog(str("[SMOKE] p2_iron=") + str((p2_3d.get("_is_iron_man") if p2_3d else null)))
+	var p2_suit = p2_3d.get("_suit") if p2_3d else null
+	_slog(str("[SMOKE] p2_suit=") + str(p2_suit) + str(" palette=") + str((p2_suit.get("palette") if p2_suit else -1)) + str(" armor=") + str((p2_suit.get("mat_red").albedo_color if p2_suit and p2_suit.get("mat_red") else Color.BLACK)))
+	if DisplayServer.get_name() != "headless" and cam:
+		await get_tree().create_timer(0.4).timeout
+		await _smoke_shot("aegis_smoke_1_ground")
+		cam.set("_yaw", PI + 0.38)
+		cam.set("_pitch", -0.06)
+		await get_tree().create_timer(0.5).timeout
+		await _smoke_shot("aegis_smoke_2_front")
+		cam.set("_yaw", 0.0)
+		cam.set("_pitch", -0.22)
+		await get_tree().create_timer(0.4).timeout
+	if p1_3d and p1_3d.has_method("aegis_flight_state"):
+		var st0: Dictionary = p1_3d.call("aegis_flight_state")
+		_slog(str("[SMOKE] state0=") + str(st0))
+		p1_3d.call("_set_flying", true, true)
+		await get_tree().create_timer(0.7).timeout
+		if DisplayServer.get_name() != "headless" and cam:
+			await _smoke_shot("aegis_smoke_3_flight")
+			cam.set("_yaw", PI - 0.45)
+			cam.set("_pitch", -0.12)
+			await get_tree().create_timer(0.45).timeout
+			await _smoke_shot("aegis_smoke_4_flight_front")
+		var st1: Dictionary = p1_3d.call("aegis_flight_state")
+		_slog(str("[SMOKE] after_launch pos=") + str(p1_3d.global_position) + str(" state=") + str(st1))
+		_slog(str("[SMOKE] cam_air pos=") + str((cam.global_position if cam else Vector3.ZERO)) + str(" fov=") + str((cam.fov if cam else 0.0)) + str(" rot=") + str((cam.rotation if cam else Vector3.ZERO)))
+		var rig = p1_3d.get("_skeleton").get("rig") if p1_3d.get("_skeleton") else null
+		if rig:
+			var joints: Dictionary = p1_3d.get("_skeleton").get("joints")
+			_slog(str("[SMOKE] rig_children=") + str(rig.get_child_count()) + str(" joints=") + str(joints.size()) + str(" visible=") + str(rig.visible))
+	# ── Shooting / recoil / P2 clone-plant regression ────────────────────────
+	if p1_3d and p2_3d and cam:
+		p1_3d.call("reset_state", P1_3D_SPAWN)
+		p2_3d.call("reset_state", P2_3D_SPAWN)
+		p2_3d.global_position = Vector3(P1_3D_SPAWN.x, 0.9, P1_3D_SPAWN.z - 4.0)
+		p2_3d.velocity = Vector3.ZERO
+		await get_tree().create_timer(0.3).timeout
+		# Converge the camera forward (crosshair) onto Blue's chest.
+		var chest: Vector3 = p2_3d.global_position + Vector3.UP * 1.1
+		for _k in range(5):
+			var cpos: Vector3 = cam.global_position
+			var dvec: Vector3 = chest - cpos
+			cam.set("_yaw", atan2(-dvec.x, -dvec.z))
+			cam.set("_pitch", clampf(atan2(dvec.y, Vector2(dvec.x, dvec.z).length()), -1.43, 1.43))
+			await get_tree().create_timer(0.2).timeout
+		var cpos2: Vector3 = cam.global_position
+		var fwd_err: float = rad_to_deg((-cam.global_transform.basis.z).angle_to((chest - cpos2).normalized()))
+		_slog(str("[SMOKE] aim_err_deg=") + str(fwd_err) + str(" cam_yaw=") + str(cam.call("get_yaw")) + str(" pitch=") + str(cam.get("_pitch")) + str(" cam_pos=") + str(cpos2))
+		var wpn = p1_3d.get("_weapon")
+		if wpn:
+			for w in [0, 1]:
+				GameManager._health[2] = 100.0
+				GameManager.health_changed.emit(2, 100.0, GameManager.max_health)
+				wpn.call("set_weapon", w)
+				await get_tree().create_timer(0.4).timeout
+				var rot_before: float = cam.rotation.x
+				wpn.call("try_fire")
+				await get_tree().create_timer(0.05).timeout
+				_slog(str("[SMOKE] shoot wpn=") + str(w) + str(" rot_x=") + str(rot_before) + str("->") + str(cam.rotation.x) + str(" recoil=") + str(cam.get("_recoil")) + str(" pitch=") + str(cam.get("_pitch")) + str(" hp2=") + str(GameManager.get_health(2)))
+			await get_tree().create_timer(0.9).timeout
+			_slog(str("[SMOKE] recoil_settled=") + str(cam.get("_recoil")) + str(" rot_x=") + str(cam.rotation.x) + str(" pitch=") + str(cam.get("_pitch")))
+			wpn.call("do_melee", p1_3d.call("_rig"))
+			await get_tree().create_timer(0.3).timeout
+			_slog(str("[SMOKE] melee_ok hp2=") + str(GameManager.get_health(2)))
+			GameManager._health[2] = 100.0
+			GameManager.health_changed.emit(2, 100.0, GameManager.max_health)
+		# ── AEGIS attacking arsenal (P1) + shield kit (P2) — every weapon ────
+		var wpn2 = p1_3d.get("_weapon")
+		var shd = p2_3d.get("_shield")
+		if wpn2:
+			_slog(str("[SMOKE] arsenal=") + str((wpn2.get_script().resource_path if wpn2.get_script() else "none")) + str(" set_controls=") + str(wpn2.has_method("set_controls")) + str(" shield=") + str(shd != null) + str(" shield_group=") + str(get_tree().get_nodes_in_group("aegis_shield_3d").size()))
+			# Drive the arsenal directly (bypass Player3D's live mouse/keyboard polling).
+			wpn2.set("manual_controls", true)
+			p1_3d.call("reset_state", P1_3D_SPAWN)
+			p2_3d.call("reset_state", P2_3D_SPAWN)
+			p2_3d.global_position = Vector3(P1_3D_SPAWN.x, 0.9, P1_3D_SPAWN.z - 3.0)
+			p2_3d.velocity = Vector3.ZERO
+			await get_tree().create_timer(0.3).timeout
+			for _k in range(5):
+				var cp2: Vector3 = cam.global_position
+				var dv2: Vector3 = (p2_3d.global_position + Vector3.UP * 1.1) - cp2
+				cam.set("_yaw", atan2(-dv2.x, -dv2.z))
+				cam.set("_pitch", clampf(atan2(dv2.y, Vector2(dv2.x, dv2.z).length()), -1.43, 1.43))
+				await get_tree().create_timer(0.18).timeout
+			# 1) Palm Repulsor (LMB hold)
+			GameManager._health[2] = 100.0
+			wpn2.call("clear_all")
+			wpn2.call("set_controls", true, false, false, "")
+			await get_tree().create_timer(0.26).timeout
+			wpn2.call("clear_controls")
+			var d_pulse: float = 100.0 - GameManager.get_health(2)
+			# 2) Twin Repulsor Beam (RMB hold)
+			GameManager._health[2] = 100.0
+			wpn2.call("clear_all")
+			wpn2.call("set_controls", false, true, false, "")
+			await get_tree().create_timer(0.4).timeout
+			wpn2.call("clear_controls")
+			var d_beam: float = 100.0 - GameManager.get_health(2)
+			# 3) Core Burst (1)
+			GameManager._health[2] = 100.0
+			wpn2.call("clear_all")
+			wpn2.call("_try_special", "chest", "CORE BURST")
+			await get_tree().create_timer(1.25).timeout
+			var d_chest: float = 100.0 - GameManager.get_health(2)
+			# 4) Shoulder Salvo (2)
+			GameManager._health[2] = 100.0
+			wpn2.call("clear_all")
+			wpn2.call("_try_special", "salvo", "SHOULDER SALVO")
+			await get_tree().create_timer(2.3).timeout
+			var d_salvo: float = 100.0 - GameManager.get_health(2)
+			# 5) Fire Jets (3 hold)
+			GameManager._health[2] = 100.0
+			wpn2.call("clear_all")
+			wpn2.call("set_controls", false, false, true, "")
+			await get_tree().create_timer(0.42).timeout
+			wpn2.call("clear_controls")
+			await get_tree().create_timer(0.1).timeout
+			var d_flame: float = 100.0 - GameManager.get_health(2)
+			# 6) Solar Sweep (4)
+			GameManager._health[2] = 100.0
+			wpn2.call("clear_all")
+			wpn2.call("_try_special", "sweep", "SOLAR SWEEP")
+			await get_tree().create_timer(1.75).timeout
+			var d_sweep: float = 100.0 - GameManager.get_health(2)
+			# 7) Shock Wave (Q)
+			GameManager._health[2] = 100.0
+			wpn2.call("clear_all")
+			wpn2.call("set_controls", false, false, false, "shock")
+			await get_tree().create_timer(0.12).timeout
+			var d_shock: float = 100.0 - GameManager.get_health(2)
+			# 8) Fracture (X)
+			GameManager._health[2] = 100.0
+			wpn2.call("clear_all")
+			wpn2.call("_try_special", "fracture", "FRACTURE")
+			await get_tree().create_timer(0.8).timeout
+			var d_fract: float = 100.0 - GameManager.get_health(2)
+			_slog(str("[SMOKE] arsenal dmg pulse=") + str(d_pulse) + str(" beam=") + str(d_beam) + str(" chest=") + str(d_chest) + str(" salvo=") + str(d_salvo) + str(" flame=") + str(d_flame) + str(" sweep=") + str(d_sweep) + str(" shock=") + str(d_shock) + str(" fracture=") + str(d_fract))
+			# 9) Melee combo (F) — move Blue to arm's reach.
+			p2_3d.global_position = Vector3(P1_3D_SPAWN.x, 0.9, P1_3D_SPAWN.z - 1.6)
+			await get_tree().create_timer(0.25).timeout
+			GameManager._health[2] = 100.0
+			wpn2.call("clear_all")
+			wpn2.call("do_melee", p1_3d.call("_rig"))
+			await get_tree().create_timer(0.45).timeout
+			var d_melee: float = 100.0 - GameManager.get_health(2)
+			# 10) Dive Slam (E while flying)
+			p2_3d.global_position = Vector3(P1_3D_SPAWN.x + 1.2, 0.9, P1_3D_SPAWN.z - 0.6)
+			GameManager._health[2] = 100.0
+			wpn2.call("clear_all")
+			p1_3d.call("_set_flying", true, true)
+			await get_tree().create_timer(0.25).timeout
+			wpn2.call("set_controls", false, false, false, "slam")
+			var waited: float = 0.0
+			while waited < 2.0 and bool(wpn2.get("slam_diving")):
+				await get_tree().create_timer(0.1).timeout
+				waited += 0.1
+			await get_tree().create_timer(0.15).timeout
+			var d_slam: float = 100.0 - GameManager.get_health(2)
+			p1_3d.call("_set_flying", false)
+			_slog(str("[SMOKE] arsenal dmg melee=") + str(d_melee) + str(" dive_slam=") + str(d_slam) + str(" (waited ") + str(waited) + str("s)"))
+			wpn2.set("manual_controls", false)
+			p1_3d.call("reset_state", P1_3D_SPAWN)
+			p2_3d.call("reset_state", P2_3D_SPAWN)
+		if shd:
+			# ── P2 shield kit: Guard, Perfect Guard parry, Aegis Field, Evade ────
+			shd.set("manual_controls", true)
+			shd.call("reset_state")
+			p2_3d.global_position = Vector3(P1_3D_SPAWN.x, 0.9, P1_3D_SPAWN.z - 2.6)
+			p2_3d.velocity = Vector3.ZERO
+			await get_tree().create_timer(0.3).timeout
+			GameManager._health[2] = 100.0
+			shd.call("set_guard", true)
+			await get_tree().create_timer(0.25).timeout
+			GameManager.apply_damage(2, 50.0, p1_3d.global_position, "test")
+			var g_guard: float = 100.0 - GameManager.get_health(2)
+			shd.call("set_guard", false)
+			await get_tree().create_timer(0.12).timeout
+			GameManager._health[2] = 100.0
+			GameManager._health[1] = 100.0
+			shd.call("set_guard", true)
+			GameManager.apply_damage(2, 50.0, p1_3d.global_position, "test")
+			var g_parry: float = 100.0 - GameManager.get_health(2)
+			var g_riposte: float = 100.0 - GameManager.get_health(1)
+			shd.call("set_guard", false)
+			await get_tree().create_timer(0.7).timeout
+			shd.call("try_field")
+			var absorbed: int = 0
+			var leak: float = 0.0
+			for _i in range(4):
+				GameManager._health[2] = 100.0
+				GameManager.apply_damage(2, 30.0, p1_3d.global_position, "test")
+				var took: float = 100.0 - GameManager.get_health(2)
+				if took <= 0.01:
+					absorbed += 1
+				else:
+					leak = took
+				await get_tree().create_timer(0.22).timeout
+			await get_tree().create_timer(0.6).timeout
+			shd.call("reset_state")
+			GameManager._health[2] = 100.0
+			shd.call("try_dodge", false)
+			GameManager.apply_damage(2, 40.0, p1_3d.global_position, "test")
+			var g_dodge: float = 100.0 - GameManager.get_health(2)
+			await get_tree().create_timer(0.8).timeout
+			_slog(str("[SMOKE] shield guard=") + str(g_guard) + str(" (expect 9) parry=") + str(g_parry) + str(" (0) riposte=") + str(g_riposte) + str(" (20) field_absorbed=") + str(absorbed) + str("/3 leak=") + str(leak) + str(" dodge_iframe=") + str(g_dodge) + str(" state=") + str(shd.call("aegis_state")))
+			shd.set("manual_controls", false)
+			GameManager._health[1] = 100.0
+			GameManager._health[2] = 100.0
+			p1_3d.call("reset_state", P1_3D_SPAWN)
+			p2_3d.call("reset_state", P2_3D_SPAWN)
+			# Posed screenshots: Aegis Field + Core Burst beam, then Guard + Salvo.
+			if DisplayServer.get_name() != "headless":
+				p2_3d.global_position = Vector3(P1_3D_SPAWN.x, 0.9, P1_3D_SPAWN.z - 3.4)
+				await get_tree().create_timer(0.35).timeout
+				for _k in range(4):
+					var cp3: Vector3 = cam.global_position
+					var dv3: Vector3 = (p2_3d.global_position + Vector3.UP * 1.1) - cp3
+					cam.set("_yaw", atan2(-dv3.x, -dv3.z))
+					cam.set("_pitch", clampf(atan2(dv3.y, Vector2(dv3.x, dv3.z).length()), -1.43, 1.43))
+					await get_tree().create_timer(0.15).timeout
+				_slog("[SMOKE] pose A: field + chest")
+				shd.call("try_field")
+				wpn2.call("clear_all")
+				wpn2.call("_try_special", "chest", "CORE BURST")
+				await get_tree().create_timer(0.68).timeout
+				await _smoke_shot("aegis_smoke_6_aegis_beam")
+				await get_tree().create_timer(0.9).timeout
+				shd.set("manual_controls", true)
+				shd.call("reset_state")
+				shd.call("set_guard", true)
+				wpn2.call("clear_all")
+				wpn2.call("_try_special", "salvo", "SHOULDER SALVO")
+				await get_tree().create_timer(0.52).timeout
+				await _smoke_shot("aegis_smoke_7_guard_salvo")
+				shd.call("set_guard", false)
+				shd.set("manual_controls", false)
+				await get_tree().create_timer(0.4).timeout
+				p1_3d.call("reset_state", P1_3D_SPAWN)
+				p2_3d.call("reset_state", P2_3D_SPAWN)
+				# Blue Iron Man close-up: P2's 3D armour, no shield in the way.
+				p2_3d.global_position = Vector3(P1_3D_SPAWN.x + 1.15, 0.9, P1_3D_SPAWN.z - 2.75)
+				p2_3d.velocity = Vector3.ZERO
+				await get_tree().create_timer(0.3).timeout
+				for _k in range(4):
+					var cp4: Vector3 = cam.global_position
+					var dv4: Vector3 = (p2_3d.global_position + Vector3.UP * 1.15) - cp4
+					cam.set("_yaw", atan2(-dv4.x, -dv4.z))
+					cam.set("_pitch", clampf(atan2(dv4.y, Vector2(dv4.x, dv4.z).length()), -1.43, 1.43))
+					await get_tree().create_timer(0.15).timeout
+				await _smoke_shot("aegis_smoke_8_blue_iron_man")
+				p2_3d.call("reset_state", P2_3D_SPAWN)
+		# P2 clone planting through the crosshair path (bird's-eye preset is gone).
+		if p2_3d.has_method("_implant_clone_at"):
+			p2_3d.call("_implant_clone_at", Vector3(-11.0, 0.9, -11.0))
+			await get_tree().create_timer(0.25).timeout
+			var clones: Array = []
+			for c in get_tree().get_nodes_in_group("p2_body_3d"):
+				if c != p2_3d and bool(c.get("is_idle_clone")):
+					clones.append(c)
+			_slog(str("[SMOKE] clones_planted=") + str(clones.size()))
+			for c in clones:
+				c.queue_free()
+		# ── Ant-Man Pym powers (P2 in 3D): shrink / giant / punch / stomp ────
+		var ant = p2_3d.get("_ant")
+		if ant:
+			ant.set("manual_controls", true)
+			ant.call("reset_state")
+			p1_3d.call("reset_state", P1_3D_SPAWN)
+			p2_3d.call("reset_state", P2_3D_SPAWN)
+			p2_3d.global_position = Vector3(P1_3D_SPAWN.x, 0.05, P1_3D_SPAWN.z - 1.5)
+			p2_3d.velocity = Vector3.ZERO
+			await get_tree().create_timer(0.35).timeout
+			var face_d: Vector3 = p1_3d.global_position - p2_3d.global_position
+			p2_3d.call("_sync_visual_yaw", atan2(-face_d.x, -face_d.z))
+			await get_tree().create_timer(0.1).timeout
+			# 1) SHRINK: 0.24x, capsule shrinks, takes 42% damage, 6 dmg ant sting.
+			GameManager._health[1] = 100.0
+			GameManager._health[2] = 100.0
+			ant.call("toggle_shrink")
+			await get_tree().create_timer(0.7).timeout
+			var a_tiny: Dictionary = ant.call("ant_state")
+			GameManager.apply_damage(2, 40.0, p1_3d.global_position, "test")
+			var dmg_tiny: float = 100.0 - GameManager.get_health(2)
+			GameManager._health[2] = 100.0
+			p2_3d.call("_sync_visual_yaw", atan2(-face_d.x, -face_d.z))
+			ant.call("try_punch")
+			await get_tree().create_timer(0.1).timeout
+			var dmg_p_tiny: float = 100.0 - GameManager.get_health(1)
+			await get_tree().create_timer(0.6).timeout
+			# 2) GIANT: 2.7x, capsule grows, takes 62% damage, 32 dmg punch + 34 dmg stomp.
+			GameManager._health[1] = 100.0
+			ant.call("toggle_giant")
+			await get_tree().create_timer(0.95).timeout
+			var a_giant: Dictionary = ant.call("ant_state")
+			GameManager.apply_damage(2, 40.0, p1_3d.global_position, "test")
+			var dmg_giant: float = 100.0 - GameManager.get_health(2)
+			GameManager._health[2] = 100.0
+			GameManager._health[1] = 100.0
+			var p1_before: Vector3 = p1_3d.global_position
+			p2_3d.call("_sync_visual_yaw", atan2(-face_d.x, -face_d.z))
+			ant.call("try_punch")
+			await get_tree().create_timer(0.35).timeout
+			var dmg_p_giant: float = 100.0 - GameManager.get_health(1)
+			var kb_giant: float = p1_3d.global_position.distance_to(p1_before)
+			GameManager._health[1] = 100.0
+			await get_tree().create_timer(0.7).timeout
+			p1_3d.global_position = p2_3d.global_position + Vector3(0.0, 0.05, -3.0)
+			p1_3d.velocity = Vector3.ZERO
+			await get_tree().create_timer(0.25).timeout
+			var p1_before2: Vector3 = p1_3d.global_position
+			var st_ok: bool = bool(ant.call("try_stomp"))
+			await get_tree().create_timer(0.3).timeout
+			var dmg_stomp: float = 100.0 - GameManager.get_health(1)
+			var kb_stomp: float = p1_3d.global_position.distance_to(p1_before2)
+			var st_again: bool = bool(ant.call("try_stomp"))
+			await get_tree().create_timer(0.35).timeout
+			# 3) Back to normal size.
+			ant.call("toggle_giant")
+			await get_tree().create_timer(0.75).timeout
+			var a_norm: Dictionary = ant.call("ant_state")
+			_slog(str("[SMOKE] antman tiny=") + str(a_tiny) + str(" in_tiny_dmg=") + str(dmg_tiny) + str(" (16.8) tiny_punch=") + str(dmg_p_tiny) + str(" (6)"))
+			_slog(str("[SMOKE] antman giant=") + str(a_giant) + str(" in_giant_dmg=") + str(dmg_giant) + str(" (24.8) giant_punch=") + str(dmg_p_giant) + str(" (32) kb=") + str(snappedf(kb_giant, 0.01)))
+			_slog(str("[SMOKE] antman stomp_ok=") + str(st_ok) + str(" dmg=") + str(dmg_stomp) + str(" (34) kb=") + str(snappedf(kb_stomp, 0.01)) + str(" cd_blocks=") + str(not st_again) + str(" normal=") + str(a_norm.get("size")) + str("/") + str(snappedf(float(a_norm.get("scale", 0.0)), 0.01)))
+			if DisplayServer.get_name() != "headless" and cam:
+				# Posed shots: Blue tiny beside Red, then giant.
+				p1_3d.call("reset_state", P1_3D_SPAWN)
+				p2_3d.call("reset_state", P2_3D_SPAWN)
+				p2_3d.global_position = Vector3(P1_3D_SPAWN.x + 1.0, 0.05, P1_3D_SPAWN.z - 2.6)
+				p2_3d.velocity = Vector3.ZERO
+				ant.call("toggle_shrink")
+				await get_tree().create_timer(0.85).timeout
+				for _k in range(4):
+					var cp5: Vector3 = cam.global_position
+					var dv5: Vector3 = (p2_3d.global_position + Vector3.UP * 0.22) - cp5
+					cam.set("_yaw", atan2(-dv5.x, -dv5.z))
+					cam.set("_pitch", clampf(atan2(dv5.y, Vector2(dv5.x, dv5.z).length()), -1.43, 1.43))
+					await get_tree().create_timer(0.15).timeout
+				await _smoke_shot("aegis_smoke_9_ant_tiny")
+				ant.call("toggle_shrink")
+				await get_tree().create_timer(0.6).timeout
+				ant.call("toggle_giant")
+				p2_3d.global_position = Vector3(P1_3D_SPAWN.x + 1.16, 0.05, P1_3D_SPAWN.z - 4.2)
+				p2_3d.velocity = Vector3.ZERO
+				await get_tree().create_timer(1.0).timeout
+				for _k in range(4):
+					var cp6: Vector3 = cam.global_position
+					var dv6: Vector3 = (p2_3d.global_position + Vector3.UP * 1.7) - cp6
+					cam.set("_yaw", atan2(-dv6.x, -dv6.z))
+					cam.set("_pitch", clampf(atan2(dv6.y, Vector2(dv6.x, dv6.z).length()), -1.43, 1.43))
+					await get_tree().create_timer(0.15).timeout
+				await _smoke_shot("aegis_smoke_10_ant_giant")
+			# Camera follow: the AEGIS shoulder rig must track Blue's body height.
+			if cam:
+				ant.call("reset_state")
+				cam.set("target", p2_3d)
+				ant.call("toggle_shrink")
+				await get_tree().create_timer(1.1).timeout
+				var eh_tiny: float = float(p2_3d.call("body_eye_height"))
+				var cy_tiny: float = cam.global_position.y - p2_3d.global_position.y
+				var cd_tiny: float = Vector2(cam.global_position.x - p2_3d.global_position.x, cam.global_position.z - p2_3d.global_position.z).length()
+				ant.call("toggle_giant")
+				await get_tree().create_timer(1.25).timeout
+				var eh_giant: float = float(p2_3d.call("body_eye_height"))
+				var cy_giant: float = cam.global_position.y - p2_3d.global_position.y
+				var cd_giant: float = Vector2(cam.global_position.x - p2_3d.global_position.x, cam.global_position.z - p2_3d.global_position.z).length()
+				ant.call("toggle_giant")
+				await get_tree().create_timer(0.3).timeout
+				cam.set("target", p1_3d)
+				_slog(str("[SMOKE] cam_ant follow eh_tiny=") + str(snappedf(eh_tiny, 0.01)) + str(" cam_y=") + str(snappedf(cy_tiny, 0.01)) + str(" dist=") + str(snappedf(cd_tiny, 0.01)) + str(" | eh_giant=") + str(snappedf(eh_giant, 0.01)) + str(" cam_y=") + str(snappedf(cy_giant, 0.01)) + str(" dist=") + str(snappedf(cd_giant, 0.01)) + str(" | delta_y=") + str(snappedf(cy_giant - cy_tiny, 0.01)) + str(" (expect ~3.30)"))
+			ant.call("reset_state")
+			ant.set("manual_controls", false)
+			GameManager._health[1] = 100.0
+			GameManager._health[2] = 100.0
+			p1_3d.call("reset_state", P1_3D_SPAWN)
+			p2_3d.call("reset_state", P2_3D_SPAWN)
+		await get_tree().create_timer(0.1).timeout
+		p1_3d.call("reset_state", P1_3D_SPAWN)
+		p2_3d.call("reset_state", P2_3D_SPAWN)
+
+	# Dimension swap round-trip (2D <-> 3D) must keep the camera + suit alive.
+	GameManager.is_3d_mode = false
+	GameManager.mode_changed.emit(false)
+	await get_tree().create_timer(0.35).timeout
+	_slog(str("[SMOKE] swapped_to_2d cam_valid=") + str((cam != null and is_instance_valid(cam))) + str(" fov=") + str((cam.fov if cam else 0.0)))
+	_slog(str("[SMOKE] 2d p1=") + str((p1_2d.global_position if p1_2d else Vector2.ZERO)) + str(" p2=") + str((p2_2d.global_position if p2_2d else Vector2.ZERO)) + str(" <- 3d p1=") + str((p1_3d.global_position if p1_3d else Vector3.ZERO)) + str(" p2=") + str((p2_3d.global_position if p2_3d else Vector3.ZERO)))
+	# 2D shadow-arena check: same walls/bounds as 3D, graph builds cleanly.
+	if p1_2d and p2_2d:
+		_slog(str("[SMOKE] 2d_spawns p1=") + str(P1_2D_SPAWN) + str(" p2=") + str(P2_2D_SPAWN) + str(" (3d shadows: ") + str(Vector2(P1_3D_SPAWN.x, P1_3D_SPAWN.z) * 32.0) + str(" / ") + str(Vector2(P2_3D_SPAWN.x, P2_3D_SPAWN.z) * 32.0) + str(")"))
+		var g2 = (load("res://Scripts/TacticalGraph2D.gd") as GDScript).new()
+		g2.call("build_graph", p2_2d.get_world_2d().direct_space_state)
+		var ids2: Array = g2.call("get_all_node_ids")
+		var node_floor: int = g2.call("get_nearest_node_id", Vector2(-255.0, 354.0))
+		var node_shelf: int = g2.call("get_nearest_node_id", Vector2(-240.0, -174.0))
+		var node_top_c: int = g2.call("get_nearest_node_id", Vector2(240.0, 82.0))
+		var pth_floor: Array = g2.call("get_path_positions", P1_2D_SPAWN, node_floor)
+		var pth_shelf: Array = g2.call("get_path_positions", P1_2D_SPAWN, node_shelf)
+		var pth_c: Array = g2.call("get_path_positions", P1_2D_SPAWN, node_top_c)
+		_slog(str("[SMOKE] graph2d nodes=") + str(ids2.size()) + str(" floor_path=") + str(pth_floor.size()) + str(" shelf_path=") + str(pth_shelf.size()) + str(" wallC_path=") + str(pth_c.size()))
+		# 2D roles: Blue (P2) wields the AEGIS 2D attack kit, Red (P1) grapples.
+		var wpn2d = p2_2d.get("_weapon")
+		_slog(str("[SMOKE] 2d_roles armed1=") + str(GameManager.is_armed(1)) + str(" armed2=") + str(GameManager.is_armed(2)) + str(" p1_cable=") + str(p1_2d.get("_cable") != null) + str(" p2_weapon2d=") + str(wpn2d != null))
+		if wpn2d:
+			wpn2d.set("manual_controls", true)
+			p1_2d.call("reset_state", P1_2D_SPAWN)
+			p2_2d.call("reset_state", P2_2D_SPAWN)
+			_smoke_place_2d(-150.0, 150.0)
+			wpn2d.set("manual_aim", Vector2(150.0, 324.0))
+			await get_tree().create_timer(0.25).timeout
+			# 1) Palm Repulsor x3 -> 12 + 12 + twin 24
+			_smoke_heal()
+			for _i in range(3):
+				wpn2d.call("_fire_pulse")
+				await get_tree().create_timer(0.06).timeout
+			var d_p: float = 100.0 - GameManager.get_health(1)
+			# 2) Twin Repulsor Beam (hold)
+			_smoke_heal()
+			wpn2d.call("set_controls", false, true, false, "")
+			await get_tree().create_timer(0.32).timeout
+			wpn2d.call("set_controls", false, false, false, "")
+			var d_b: float = 100.0 - GameManager.get_health(1)
+			# 3) Core Burst
+			_smoke_heal()
+			wpn2d.call("_try_special", "chest", "CORE BURST")
+			await get_tree().create_timer(1.25).timeout
+			var d_c: float = 100.0 - GameManager.get_health(1)
+			# 4) Shoulder Salvo
+			_smoke_heal()
+			wpn2d.call("_try_special", "salvo", "SHOULDER SALVO")
+			await get_tree().create_timer(1.5).timeout
+			var d_s: float = 100.0 - GameManager.get_health(1)
+			# 5) Fire Jets
+			_smoke_heal()
+			wpn2d.call("set_controls", false, false, true, "")
+			await get_tree().create_timer(0.5).timeout
+			wpn2d.call("set_controls", false, false, false, "")
+			await get_tree().create_timer(0.3).timeout
+			var d_j: float = 100.0 - GameManager.get_health(1)
+			# 6) Solar Sweep
+			_smoke_heal()
+			_smoke_place_2d(-150.0, 150.0)
+			wpn2d.call("_try_special", "sweep", "SOLAR SWEEP")
+			await get_tree().create_timer(1.7).timeout
+			var d_w: float = 100.0 - GameManager.get_health(1)
+			# 7) Shock Wave
+			_smoke_heal()
+			_smoke_place_2d(-150.0, 0.0)
+			await get_tree().create_timer(0.1).timeout
+			wpn2d.call("_try_special", "shock", "SHOCK WAVE")
+			await get_tree().create_timer(0.15).timeout
+			var d_k: float = 100.0 - GameManager.get_health(1)
+			# 8) Fracture
+			_smoke_heal()
+			_smoke_place_2d(-150.0, 150.0)
+			await get_tree().create_timer(0.1).timeout
+			wpn2d.call("_try_special", "fracture", "FRACTURE")
+			await get_tree().create_timer(0.65).timeout
+			var d_f: float = 100.0 - GameManager.get_health(1)
+			# 9) Melee (jab)
+			_smoke_heal()
+			_smoke_place_2d(-150.0, -80.0)
+			await get_tree().create_timer(0.15).timeout
+			wpn2d.call("do_melee")
+			await get_tree().create_timer(0.3).timeout
+			var d_m: float = 100.0 - GameManager.get_health(1)
+			# 10) C4 throw + detonate
+			_smoke_heal()
+			_smoke_place_2d(-150.0, 110.0)
+			await get_tree().create_timer(0.15).timeout
+			wpn2d.call("_try_special", "bomb", "C4")
+			await get_tree().create_timer(0.5).timeout
+			wpn2d.call("_try_special", "detonate", "DETONATE")
+			await get_tree().create_timer(0.2).timeout
+			var d_o: float = 100.0 - GameManager.get_health(1)
+			_slog(str("[SMOKE] 2d aegis dmg pulse3=") + str(d_p) + str(" (expect 48) beam=") + str(d_b) + str(" chest=") + str(d_c) + str(" salvo=") + str(d_s) + str(" jets=") + str(d_j) + str(" sweep=") + str(d_w) + str(" (20) shock=") + str(d_k) + str(" (22) fracture=") + str(d_f) + str(" (45) melee=") + str(d_m) + str(" (8) c4=") + str(d_o) + str(" (30)"))
+			wpn2d.set("manual_controls", false)
+			_smoke_heal()
+			p1_2d.call("reset_state", P1_2D_SPAWN)
+			p2_2d.call("reset_state", P2_2D_SPAWN)
+	if DisplayServer.get_name() != "headless":
+		await get_tree().create_timer(0.3).timeout
+		await _smoke_shot("aegis_smoke_5_2d")
+	GameManager.is_3d_mode = true
+	GameManager.mode_changed.emit(true)
+	await get_tree().create_timer(0.45).timeout
+	_slog(str("[SMOKE] swapped_to_3d cam_valid=") + str((cam != null and is_instance_valid(cam))) + str(" fov=") + str((cam.fov if cam else 0.0)) + str(" cam_pos=") + str((cam.global_position if cam else Vector3.ZERO)) + str(" yaw=") + str((cam.call("get_yaw") if cam else 0.0)))
+	await get_tree().create_timer(0.3).timeout
+	_slog(str("[SMOKE] DONE"))
+	_dump_smoke()
+	get_tree().quit()
+
+
+
+## --ai-probe: automated playtest of the armed 3D AI fighter ("vs AI (Human Blue)").
+## Boots a 1v1 round with the AI driving P1 (Iron Man), keeps the arena in 3D and
+## the human target topped up, and logs what the AI does: attacks used, damage per
+## attack, distance band, air time.
+func _run_ai_probe() -> void:
+	await get_tree().create_timer(0.2).timeout
+	GameManager.ai_mode = true
+	GameManager.ai_plays_as = 1
+	GameManager.ai_difficulty = 2
+	for a in OS.get_cmdline_user_args():
+		if String(a).begins_with("--ai-probe-as="):
+			GameManager.ai_plays_as = int(String(a).split("=")[1])
+		elif String(a).begins_with("--ai-probe-diff="):
+			GameManager.ai_difficulty = int(String(a).split("=")[1])
+	GameManager.is_3d_mode = true
+	_start_game()
+	await get_tree().create_timer(0.5).timeout
+	if GameManager.timer:
+		GameManager.timer.stop()
+	var wt = GameManager.get("_warning_timer")
+	if wt:
+		wt.stop()
+	var ai = ai_controller
+	var wpn = p1_3d.get("_weapon") if p1_3d else null
+	var cam = env_3d.get_node_or_null("Camera3D") if env_3d else null
+	if cam and p1_3d:
+		_slog(str("[AIPROBE] default_cam_target=") + str(cam.get("target")) + str(" p2_3d=") + str(p2_3d))
+		# Spectate the AI fighter: its camera must chase the fighter's facing/altitude.
+		cam.call("set_targets", [p1_3d, p2_3d])
+		cam.call("reset_view")
+	_slog(str("[AIPROBE] start ai=") + str(ai != null) + str(" pid=") + str((ai.get("ai_player_id") if ai else -1)) + str(" diff=") + str((ai.get("ai_difficulty") if ai else -1)) + str(" p1_iron=") + str((p1_3d.get("_is_iron_man") if p1_3d else null)) + str(" weapon=") + str(wpn != null))
+	if ai == null or wpn == null or p1_3d == null or p2_3d == null:
+		_slog("[AIPROBE] ABORT missing ai/weapon/player")
+		get_tree().quit()
+		return
+	var t: float = 0.0
+	var air_time: float = 0.0
+	var min_d: float = 999.0
+	var max_d: float = 0.0
+	var last_logged: int = 0
+	var states_seen: Dictionary = {}
+	var dmg_by_attack: Dictionary = {}
+	var ant_ai = p2_3d.get("_ant")
+	var last_p1_hp: float = float(GameManager.get_health(1))
+	var last_ant_size: String = String(ant_ai.get("size_name")) if ant_ai else ""
+	var ant_dmg_total: float = 0.0
+	var ant_punches0: int = int(ant_ai.get("punches")) if ant_ai else 0
+	var ant_stomps0: int = int(ant_ai.get("stomps")) if ant_ai else 0
+	var last_hp: float = float(GameManager.get_health(2))
+	var t_end: float = 24.0
+	var shots: bool = DisplayServer.get_name() != "headless"
+	var shot_i: int = 0
+	while t < t_end:
+		await get_tree().create_timer(0.1).timeout
+		t += 0.1
+		# Follow the AI's CURRENT body: after a Blue body-hop the original p2_3d is
+		# an abandoned shell and the brain drives a clone.
+		var lb3 = ai.get("_body_3d")
+		if lb3 == null or not is_instance_valid(lb3):
+			lb3 = p2_3d
+		var other3 = p2_3d
+		if ai.get("ai_player_id") == 2 and lb3 != null:
+			other3 = lb3
+		var d: float = Vector2(p1_3d.global_position.x - (other3 as Node3D).global_position.x,
+			p1_3d.global_position.z - (other3 as Node3D).global_position.z).length()
+		min_d = minf(min_d, d)
+		max_d = maxf(max_d, d)
+		if bool(p1_3d.get("_flying")):
+			air_time += 0.1
+		var hp: float = float(GameManager.get_health(2))
+		if hp < last_hp - 0.05:
+			var atk: String = str(ai.get("_f_atk"))
+			if atk == "":
+				atk = "(idle)"
+			dmg_by_attack[atk] = float(dmg_by_attack.get(atk, 0.0)) + (last_hp - hp)
+			last_hp = hp
+		if hp < 50.0:
+			# Keep the human target alive so the round never ends mid-probe.
+			_smoke_heal()
+			last_hp = float(GameManager.get_health(2))
+		# AI as Blue (unarmed 3D defender): watch the Ant-Man kit in action.
+		if lb3 != null and lb3 != p2_3d:
+			var a2 = lb3.get("_ant")
+			if a2 != null and is_instance_valid(a2):
+				if ant_ai == null or ant_ai != a2:
+					ant_ai = a2
+					_slog(str("[AIPROBE] t=") + str(snappedf(t, 0.1)) + str(" hopped_to=") + str(lb3) + str(" ant=") + str(a2))
+		if ant_ai:
+			var p1_hp: float = float(GameManager.get_health(1))
+			if p1_hp < last_p1_hp - 0.05:
+				ant_dmg_total += last_p1_hp - p1_hp
+				_slog(str("[AIPROBE] t=") + str(snappedf(t, 0.1)) + str(" ant_hit dmg=") + str(snappedf(last_p1_hp - p1_hp, 0.01)) + str(" size=") + str(ant_ai.get("size_name")) + str(" p1_hp=") + str(snappedf(p1_hp, 0.01)) + str(" dist=") + str(snappedf(d, 0.01)))
+			last_p1_hp = p1_hp
+			var cur_size: String = String(ant_ai.get("size_name"))
+			if cur_size != last_ant_size:
+				last_ant_size = cur_size
+				_slog(str("[AIPROBE] t=") + str(snappedf(t, 0.1)) + str(" ant_size=") + str(cur_size) + str(" scale=") + str(snappedf(float(ant_ai.get("size_cur")), 0.01)) + str(" dist=") + str(snappedf(d, 0.01)) + str(" p1_hp=") + str(snappedf(p1_hp, 0.01)))
+			if p1_hp < 50.0:
+				_smoke_heal()
+				last_p1_hp = float(GameManager.get_health(1))
+		states_seen[int(ai.get("_f_state"))] = true
+		var fl: Array = ai.get("_f_log")
+		while last_logged < fl.size():
+			_slog(str("[AIPROBE] t=") + str(snappedf(t, 0.1)) + str(" attack=") + str(fl[last_logged]) + str(" p1=") + str(p1_3d.global_position.snapped(Vector3.ONE * 0.01)) + str(" p2=") + str(p2_3d.global_position.snapped(Vector3.ONE * 0.01)))
+			last_logged += 1
+		if shots and shot_i < 4 and t >= 1.5 + float(shot_i) * 5.5:
+			shot_i += 1
+			if cam:
+				_slog(str("[AIPROBE] cam t=") + str(snappedf(t, 0.1)) + str(" yaw=") + str(snappedf(float(cam.call("get_yaw")), 0.01)) + str(" rig_yaw=") + str(snappedf(float(p1_3d.get("_visual_yaw")), 0.01)) + str(" pitch=") + str(snappedf(float(cam.get("_pitch")), 0.01)) + str(" fov=") + str(snappedf(float(cam.fov), 0.1)) + str(" cam_pos=") + str(cam.global_position.snapped(Vector3.ONE * 0.01)) + str(" p1=") + str(p1_3d.global_position.snapped(Vector3.ONE * 0.01)))
+			await _smoke_shot("ai_probe_%d" % shot_i)
+	# ── C4 bomb check (T): lob one at a target 6 m ahead and confirm the AI
+	#    self-detonation in Bomb.gd fires (bomb leaves the stuck group).
+	var bhp: float = float(GameManager.get_health(2))
+	if bhp < 50.0:
+		_smoke_heal()
+		bhp = float(GameManager.get_health(2))
+	var adir: Vector3 = ai.get("_virt_aim_dir_3d")
+	adir.y = 0.0
+	if adir.length_squared() < 0.01:
+		adir = Vector3(1, 0, 0)
+	adir = adir.normalized()
+	p2_3d.global_position = Vector3(p1_3d.global_position.x + adir.x * 6.0, 0.05, p1_3d.global_position.z + adir.z * 6.0)
+	p2_3d.velocity = Vector3.ZERO
+	await get_tree().create_timer(0.25).timeout
+	wpn.call("_handle_press", "bomb")
+	await get_tree().create_timer(0.9).timeout
+	var b1: int = get_tree().get_nodes_in_group("sticky_bombs_3d").size()
+	await get_tree().create_timer(3.6).timeout
+	var b2: int = get_tree().get_nodes_in_group("sticky_bombs_3d").size()
+	_slog(str("[AIPROBE] bomb stuck=") + str(b1) + str(" left_after=") + str(b2) + str(" window_dmg=") + str(bhp - float(GameManager.get_health(2))))
+	var fl2: Array = ai.get("_f_log")
+	var counts: Dictionary = {}
+	for k in fl2:
+		counts[k] = int(counts.get(k, 0)) + 1
+	_slog(str("[AIPROBE] summary time=") + str(t_end) + str(" attacks=") + str(fl2.size()) + str(" counts=") + str(counts))
+	_slog(str("[AIPROBE] dmg_by_attack=") + str(dmg_by_attack))
+	_slog(str("[AIPROBE] dist min=") + str(snappedf(min_d, 0.01)) + str(" max=") + str(snappedf(max_d, 0.01)) + str(" air_time=") + str(snappedf(air_time, 0.1)) + str(" states=") + str(states_seen.keys()))
+	_slog(str("[AIPROBE] p1_pos=") + str(p1_3d.global_position.snapped(Vector3.ONE * 0.01)) + str(" flying=") + str(p1_3d.get("_flying")) + str(" p2_pos=") + str(p2_3d.global_position.snapped(Vector3.ONE * 0.01)) + str(" p2_hp=") + str(GameManager.get_health(2)) + str(" p1_hp=") + str(GameManager.get_health(1)))
+	if ant_ai:
+		_slog(str("[AIPROBE] antman state=") + str(ant_ai.call("ant_state")) + str(" total_dmg=") + str(snappedf(ant_dmg_total, 0.1)) + str(" punches=") + str(int(ant_ai.get("punches")) - ant_punches0) + str(" stomps=") + str(int(ant_ai.get("stomps")) - ant_stomps0))
+	_slog("[AIPROBE] DONE")
+	_dump_smoke()
+	get_tree().quit()
+
+
+var _smoke_lines: Array = []
+
+func _slog(s: String) -> void:
+	printerr(s)
+	_smoke_lines.append(s)
+	var f := FileAccess.open("res://_smoke_result.txt", FileAccess.READ_WRITE)
+	if f == null:
+		f = FileAccess.open("res://_smoke_result.txt", FileAccess.WRITE)
+	if f:
+		f.seek_end()
+		f.store_line(s)
+		f.close()
+
+func _smoke_heal() -> void:
+	var h = GameManager.get("_health")
+	if h is Dictionary:
+		h[1] = GameManager.max_health
+		h[2] = GameManager.max_health
+	GameManager.health_changed.emit(1, GameManager.max_health, GameManager.max_health)
+	GameManager.health_changed.emit(2, GameManager.max_health, GameManager.max_health)
+
+
+func _smoke_place_2d(x2: float, x1: float) -> void:
+	if p2_2d and is_instance_valid(p2_2d):
+		p2_2d.global_position = Vector2(x2, 324.0)
+		p2_2d.velocity = Vector2.ZERO
+	if p1_2d and is_instance_valid(p1_2d):
+		p1_2d.global_position = Vector2(x1, 324.0)
+		p1_2d.velocity = Vector2.ZERO
+
+
+func _dump_smoke() -> void:
+	var f := FileAccess.open("res://_smoke_result.txt", FileAccess.WRITE)
+	if f:
+		f.store_string("\n".join(PackedStringArray(_smoke_lines)))
+		f.close()
+
+func _smoke_shot(tag: String) -> void:
+	await RenderingServer.frame_post_draw
+	var vp := get_viewport()
+	if vp == null:
+		return
+	var img := vp.get_texture().get_image()
+	if img == null:
+		return
+	img.save_png("res://" + tag + ".png")
+	var small: Image = img.duplicate()
+	var sw: int = 800
+	small.resize(sw, int(float(sw) * float(img.get_height()) / float(img.get_width())), Image.INTERPOLATE_LANCZOS)
+	small.save_jpg("res://" + tag + ".jpg", 0.82)
+	_slog(str("[SMOKE] shot=") + str(tag) + str(" ") + str(img.get_width()) + str("x") + str(img.get_height()))
+
+
+func _save_screenshot(filename: String) -> void:
+	await RenderingServer.frame_post_draw
+	var vp := get_viewport()
+	if vp:
+		var img := vp.get_texture().get_image()
+		if img:
+			var path1 := "res://" + filename
+			img.save_png(path1)
+			var path2 := "C:/Users/Victus/.gemini/antigravity-ide/brain/677cbcc5-5a70-44a7-9ad7-80600f63f5f2/" + filename
+			img.save_png(path2)
+			print("[VISUAL TEST SCREENSHOT SAVED] ", path1, " & ", path2)
 
 
 func _start_game() -> void:
+	if menu_instance and is_instance_valid(menu_instance):
+		menu_instance.queue_free()
+		menu_instance = null
 	_build_3d_environment()
 	_build_2d_environment()
 	_build_hud()
@@ -56,6 +1557,27 @@ func _on_match_restarted() -> void:
 
 	_on_mode_changed(true)
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if env_3d and not (NetworkManager and NetworkManager.is_online):
+		var cam3d = env_3d.get_node_or_null("Camera3D")
+		if cam3d:
+			cam3d.set("target", _human_3d())
+			if cam3d.has_method("reset_view"):
+				cam3d.call("reset_view")
+
+
+## The human's 3D fighter: P1 normally, P2 in "vs AI (Human Blue)" (ai_plays_as == 1).
+func _human_3d() -> Node3D:
+	if GameManager and GameManager.ai_mode and GameManager.ai_plays_as == 1:
+		return p2_3d
+	return p1_3d
+
+
+## The human's 2D fighter: Blue (P2) normally, Red (P1) in "vs AI (Human Red)"
+## (ai_plays_as == 2) — matches _human_3d() so the camera always stays on the human.
+func _human_2d() -> Node2D:
+	if GameManager and GameManager.ai_mode and GameManager.ai_plays_as == 2:
+		return p1_2d
+	return p2_2d
 
 
 func _on_peer_disconnected() -> void:
@@ -170,14 +1692,14 @@ func _on_mode_changed(is_3d_mode: bool) -> void:
 	else:
 		if p1_3d and p1_2d:
 			p1_2d.global_position = Vector2(
-				clampf(p1_3d.global_position.x * 32.0, -410.0, 410.0),
-				clampf(p1_3d.global_position.z * 32.0, -280.0, 280.0)
+				clampf(p1_3d.global_position.x * 32.0, -368.0, 368.0),
+				clampf(p1_3d.global_position.z * 32.0, -368.0, 368.0)
 			)
 			p1_2d.velocity = Vector2.ZERO
 		if p2_3d and p2_2d:
 			p2_2d.global_position = Vector2(
-				clampf(p2_3d.global_position.x * 32.0, -410.0, 410.0),
-				clampf(p2_3d.global_position.z * 32.0, -280.0, 280.0)
+				clampf(p2_3d.global_position.x * 32.0, -368.0, 368.0),
+				clampf(p2_3d.global_position.z * 32.0, -368.0, 368.0)
 			)
 			p2_2d.velocity = Vector2.ZERO
 
@@ -199,6 +1721,16 @@ func _on_mode_changed(is_3d_mode: bool) -> void:
 		if _hud_crosshair:
 			_hud_crosshair.visible = false
 
+	# 3D: Iron Man (AEGIS arsenal) hunts the Blue Iron Man (shield kit).
+	# 2D: Blue wields the AEGIS 2D attack kit; Iron Man is the unarmed grappler.
+	if hud:
+		var p1_lbl := hud.find_child("P1Label", true, false) as Label
+		if p1_lbl:
+			p1_lbl.text = "P1 — IRON MAN" if is_3d_mode else "P1 — IRON MAN (GRAPPLE)"
+		var p2_lbl := hud.find_child("P2Label", true, false) as Label
+		if p2_lbl:
+			p2_lbl.text = "P2 — BLUE IRON MAN · ANT-MAN" if is_3d_mode else "P2 — BLUE ASSASSIN (AEGIS KIT)"
+
 # ====================================================================
 # 3D ENVIRONMENT
 # ====================================================================
@@ -207,96 +1739,144 @@ func _build_3d_environment() -> void:
 	env_3d.name = "Environment3D"
 	add_child(env_3d)
 
-	# === WORLD ENVIRONMENT (fog, glow, tonemap, ambient) ===
+	# === WORLD ENVIRONMENT (fog, glow, tonemap, ambient, SSAO, SSR) ===
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
 
-	# Sky — procedural dark sky for enclosed arena feel
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.04, 0.04, 0.07)
+	env.background_color = Color(0.02, 0.03, 0.06)
 
-	# Ambient light — soft hemisphere
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.12, 0.14, 0.22)
-	env.ambient_light_energy = 0.4
+	env.ambient_light_color = Color(0.10, 0.14, 0.24)
+	env.ambient_light_energy = 0.5
 
-	# Tonemap — ACES for cinematic contrast
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = 1.15
 
-	# Glow (bloom) — makes emissive accents pop
+	# Glow (bloom)
 	env.glow_enabled = true
-	env.glow_intensity = 0.6
-	env.glow_bloom = 0.12
-	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+	env.glow_intensity = 0.85
+	env.glow_bloom = 0.22
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_MIX
 
-	# Fog — depth fog for atmosphere
+	# Screen Space Ambient Occlusion (SSAO) for contact shadows
+	env.ssao_enabled = true
+	env.ssao_radius = 1.2
+	env.ssao_intensity = 2.0
+
+	# Screen Space Reflections (SSR) — OFF: the 64-step SSR pass was the single
+	# biggest GPU cost (laptop fan spin-up) for a barely visible effect on the
+	# dark metallic floor. SSAO + glow keep the look.
+	env.ssr_enabled = false
+	# Extra reduction switches (diagnostics / weak iGPU): godot --path . -- --nossao | --noglow | --lowfx
+	var __fx_args: PackedStringArray = OS.get_cmdline_user_args()
+	if "--nossao" in __fx_args or "--lowfx" in __fx_args:
+		env.ssao_enabled = false
+	if "--noglow" in __fx_args or "--lowfx" in __fx_args:
+		env.glow_enabled = false
+	if "--lowfx" in __fx_args:
+		get_viewport().scaling_3d_scale = 0.75
+
+	# Fog
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.06, 0.07, 0.12)
-	env.fog_density = 0.008
+	env.fog_light_color = Color(0.04, 0.07, 0.14)
+	env.fog_density = 0.012
 
 	we.environment = env
 	env_3d.add_child(we)
 
 	# === LIGHTING ===
-	# Key light — warm, strong shadow caster
+	# Key light — warm directional shadow caster
 	var light := DirectionalLight3D.new()
-	light.light_energy = 1.3
-	light.light_color = Color(1.0, 0.95, 0.88)
+	light.light_energy = 1.4
+	light.light_color = Color(1.0, 0.94, 0.86)
 	light.shadow_enabled = true
-	light.rotation_degrees = Vector3(-55, 35, 0)
+	light.shadow_blur = 1.2
+	# Cheap shadows: one orthogonal split sized to the 24 m arena instead of the
+	# default 4-split PSSM over 100 m, and a 2048 atlas instead of 4096.
+	light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	light.directional_shadow_max_distance = 46.0
+	light.rotation_degrees = Vector3(-52, 38, 0)
 	env_3d.add_child(light)
+	RenderingServer.directional_shadow_atlas_set_size(1024, true)
 
-	# Fill light — cool blue from opposite side
+	# Fill light — cool cyber cyan from opposite side
 	var fill := DirectionalLight3D.new()
-	fill.light_energy = 0.3
-	fill.light_color = Color(0.5, 0.6, 1.0)
+	fill.light_energy = 0.45
+	fill.light_color = Color(0.35, 0.65, 1.0)
 	fill.shadow_enabled = false
-	fill.rotation_degrees = Vector3(-30, -145, 0)
+	fill.rotation_degrees = Vector3(-25, -140, 0)
 	env_3d.add_child(fill)
 
+	# Rim light — warm magenta rim highlight
+	var rim_light := DirectionalLight3D.new()
+	rim_light.light_energy = 0.35
+	rim_light.light_color = Color(0.9, 0.3, 0.8)
+	rim_light.shadow_enabled = false
+	rim_light.rotation_degrees = Vector3(15, 60, 0)
+	env_3d.add_child(rim_light)
+	# Diagnostics / weak-GPU switches: --nofill drops the two extra directional
+	# lights, --noshadow drops the key shadow map.
+	var __fx2: PackedStringArray = OS.get_cmdline_user_args()
+	if "--nofill" in __fx2:
+		fill.visible = false
+		rim_light.visible = false
+	if "--noshadow" in __fx2:
+		light.shadow_enabled = false
+
 	# === FLOOR ===
-	var floor_mat := _mat_metallic(Color(0.12, 0.12, 0.16), 0.2, 0.6)
+	# Metallic dark floor with reflective specular quality
+	var floor_mat := _mat_metallic(Color(0.08, 0.09, 0.13), 0.7, 0.25)
 	_add_3d_box_mat(env_3d, Vector3(0, -0.5, 0), Vector3(24, 1, 24), floor_mat)
 
-	# Floor grid lines (subtle emissive strips every 4 meters)
-	var grid_mat := _mat_emissive(Color(0.15, 0.2, 0.35), 0.4)
-	for i in range(-12, 13, 4):
-		_add_3d_box_mat(env_3d, Vector3(float(i), 0.005, 0), Vector3(0.04, 0.01, 24.0), grid_mat)
-		_add_3d_box_mat(env_3d, Vector3(0, 0.005, float(i)), Vector3(24.0, 0.01, 0.04), grid_mat)
+	# Floor grid lines — glowing cyan emissive grid strips
+	var grid_mat := _mat_emissive(Color(0.12, 0.45, 0.85), 0.7)
+	for i in range(-12, 13, 3):
+		_add_3d_box_mat(env_3d, Vector3(float(i), 0.005, 0), Vector3(0.05, 0.01, 24.0), grid_mat)
+		_add_3d_box_mat(env_3d, Vector3(0, 0.005, float(i)), Vector3(24.0, 0.01, 0.05), grid_mat)
 
 	# === WALLS (outer) ===
-	var wall_col := Color(0.16, 0.16, 0.22)
-	var wall_mat := _mat_metallic(wall_col, 0.15, 0.7)
+	var wall_col := Color(0.12, 0.14, 0.20)
+	var wall_mat := _mat_metallic(wall_col, 0.4, 0.45)
 	_add_3d_box_mat(env_3d, Vector3(0, 2.5, -12.5), Vector3(25, 5, 1), wall_mat)
 	_add_3d_box_mat(env_3d, Vector3(0, 2.5, 12.5),  Vector3(25, 5, 1), wall_mat)
 	_add_3d_box_mat(env_3d, Vector3(-12.5, 2.5, 0),  Vector3(1, 5, 25), wall_mat)
 	_add_3d_box_mat(env_3d, Vector3(12.5, 2.5, 0),   Vector3(1, 5, 25), wall_mat)
 
-	# Wall trim: emissive accent strips at the base of outer walls
-	var trim_red := _mat_emissive(Color(0.8, 0.15, 0.1), 1.2)
-	var trim_blue := _mat_emissive(Color(0.1, 0.25, 0.9), 1.2)
-	_add_3d_box_mat(env_3d, Vector3(0, 0.04, -12.0),  Vector3(24, 0.08, 0.08), trim_red)
-	_add_3d_box_mat(env_3d, Vector3(0, 0.04, 12.0),   Vector3(24, 0.08, 0.08), trim_blue)
-	_add_3d_box_mat(env_3d, Vector3(-12.0, 0.04, 0),   Vector3(0.08, 0.08, 24), trim_red)
-	_add_3d_box_mat(env_3d, Vector3(12.0, 0.04, 0),    Vector3(0.08, 0.08, 24), trim_blue)
+	# Wall neon trim
+	var trim_red := _mat_emissive(Color(1.0, 0.2, 0.1), 1.6)
+	var trim_blue := _mat_emissive(Color(0.15, 0.45, 1.0), 1.6)
+	_add_3d_box_mat(env_3d, Vector3(0, 0.05, -12.0),  Vector3(24, 0.1, 0.1), trim_red)
+	_add_3d_box_mat(env_3d, Vector3(0, 0.05, 12.0),   Vector3(24, 0.1, 0.1), trim_blue)
+	_add_3d_box_mat(env_3d, Vector3(-12.0, 0.05, 0),   Vector3(0.1, 0.1, 24), trim_red)
+	_add_3d_box_mat(env_3d, Vector3(12.0, 0.05, 0),    Vector3(0.1, 0.1, 24), trim_blue)
+
+	# Wall top neon caps
+	_add_3d_box_mat(env_3d, Vector3(0, 5.02, -12.5), Vector3(25, 0.06, 1.02), trim_red)
+	_add_3d_box_mat(env_3d, Vector3(0, 5.02, 12.5),  Vector3(25, 0.06, 1.02), trim_blue)
+	_add_3d_box_mat(env_3d, Vector3(-12.5, 5.02, 0), Vector3(1.02, 0.06, 25), trim_red)
+	_add_3d_box_mat(env_3d, Vector3(12.5, 5.02, 0),  Vector3(1.02, 0.06, 25), trim_blue)
 
 	# === INNER MAZE WALLS ===
-	var inner_mat := _mat_metallic(Color(0.13, 0.13, 0.2), 0.1, 0.8)
+	var inner_mat := _mat_metallic(Color(0.10, 0.12, 0.18), 0.35, 0.5)
 	_add_3d_box_mat(env_3d, Vector3(-4, 2, -4), Vector3(8, 4, 1), inner_mat)   # A
 	_add_3d_box_mat(env_3d, Vector3(0, 2, 0),   Vector3(1, 4, 9), inner_mat)   # B
 	_add_3d_box_mat(env_3d, Vector3(4, 2, 4),   Vector3(8, 4, 1), inner_mat)   # C
 
 	# Inner wall top edge glow
-	var edge_mat := _mat_emissive(Color(0.3, 0.5, 0.8), 0.8)
-	_add_3d_box_mat(env_3d, Vector3(-4, 4.02, -4), Vector3(8, 0.04, 1.02), edge_mat)
-	_add_3d_box_mat(env_3d, Vector3(0, 4.02, 0),   Vector3(1.02, 0.04, 9), edge_mat)
-	_add_3d_box_mat(env_3d, Vector3(4, 4.02, 4),   Vector3(8, 0.04, 1.02), edge_mat)
+	var edge_mat := _mat_emissive(Color(0.2, 0.7, 1.0), 1.2)
+	_add_3d_box_mat(env_3d, Vector3(-4, 4.02, -4), Vector3(8, 0.06, 1.04), edge_mat)
+	_add_3d_box_mat(env_3d, Vector3(0, 4.02, 0),   Vector3(1.04, 0.06, 9), edge_mat)
+	_add_3d_box_mat(env_3d, Vector3(4, 4.02, 4),   Vector3(8, 0.06, 1.04), edge_mat)
 
-	# === SPAWN PADS (glowing team-colored platforms) ===
-	var pad_red := _mat_emissive(Color(0.9, 0.12, 0.08), 1.5)
-	var pad_blue := _mat_emissive(Color(0.08, 0.3, 0.95), 1.5)
-	_add_3d_box_mat(env_3d, Vector3(-8, 0.02, 8),  Vector3(3, 0.04, 3), pad_red)
-	_add_3d_box_mat(env_3d, Vector3(8, 0.02, -8),  Vector3(3, 0.04, 3), pad_blue)
+	# Corridor Point Lights for rich dynamic lighting in maze
+	_add_point_light_3d(env_3d, Vector3(-4, 2.5, -4), Color(1.0, 0.3, 0.2), 1.8, 6.0)
+	_add_point_light_3d(env_3d, Vector3(0, 2.5, 0), Color(0.2, 0.6, 1.0), 1.8, 7.0)
+	_add_point_light_3d(env_3d, Vector3(4, 2.5, 4), Color(0.3, 1.0, 0.5), 1.8, 6.0)
+
+	# === SPAWN PADS (Stylized multi-ring glowing platforms) ===
+	_build_stylized_spawn_pad(env_3d, Vector3(-8, 0, 8), Color(1.0, 0.15, 0.1))
+	_build_stylized_spawn_pad(env_3d, Vector3(8, 0, -8), Color(0.15, 0.45, 1.0))
 
 	# === PLAYERS ===
 	p1_3d = _make_player_3d(1, true,  P1_3D_SPAWN, Color(0.85, 0.15, 0.15))
@@ -305,17 +1885,26 @@ func _build_3d_environment() -> void:
 	env_3d.add_child(p2_3d)
 
 	# === CAMERA ===
-	# Follows P1 (Red Soldier) by default — V key switches between P1/P2.
+	# Follows the human's 3D fighter — P1 by default, P2 in "vs AI (Human Blue)"
+	# where the AI drives P1. V switches between P1/P2.
 	var cam_script := load("res://Scripts/CameraController3D.gd") as GDScript
 	var cam := Camera3D.new()
 	cam.name = "Camera3D"
 	cam.position = Vector3(0, 18, 12)
 	cam.rotation_degrees = Vector3(-58, 0, 0)
 	cam.set_script(cam_script)
-	cam.set("target", p1_3d)
+	var human3d: Node3D = _human_3d()
+	var other3d: Node3D = p2_3d if human3d == p1_3d else p1_3d
+	cam.set("target", human3d)
 	env_3d.add_child(cam)
 	# Wire both players AFTER add_child so _ready has run and the node is live
-	cam.call("set_targets", [p1_3d, p2_3d])
+	cam.call("set_targets", [human3d, other3d])
+	if cam.has_method("reset_view"):
+		cam.call("reset_view")
+
+	# Parked COL vehicle prop in the south-east corner (skip with --noveh)
+	if not ("--noveh" in OS.get_cmdline_user_args()):
+		_spawn_col_vehicle(env_3d)
 
 
 
@@ -378,6 +1967,47 @@ func _mat_emissive(col: Color, energy: float) -> StandardMaterial3D:
 	return m
 
 
+func _add_point_light_3d(parent: Node3D, pos: Vector3, col: Color, energy: float, range_dist: float) -> void:
+	var pl := OmniLight3D.new()
+	pl.position = pos
+	pl.light_color = col
+	pl.light_energy = energy
+	pl.omni_range = range_dist
+	# No cube shadow maps: every shadowed OmniLight3D re-renders the whole scene
+	# 6 times per frame. The coloured pools of light are the look, not the shadows.
+	pl.shadow_enabled = false
+	parent.add_child(pl)
+
+
+func _build_stylized_spawn_pad(parent: Node3D, pos: Vector3, team_col: Color) -> void:
+	var pad_node := Node3D.new()
+	pad_node.position = pos
+	parent.add_child(pad_node)
+
+	# Base metallic platform
+	var base_mat := _mat_metallic(Color(0.12, 0.14, 0.2), 0.8, 0.2)
+	_add_3d_box_mat(pad_node, Vector3(0, 0.02, 0), Vector3(3.2, 0.04, 3.2), base_mat)
+
+	# Outer glowing ring trim
+	var ring_mat := _mat_emissive(team_col, 1.8)
+	_add_3d_box_mat(pad_node, Vector3(0, 0.03, -1.5), Vector3(3.2, 0.02, 0.1), ring_mat)
+	_add_3d_box_mat(pad_node, Vector3(0, 0.03, 1.5),  Vector3(3.2, 0.02, 0.1), ring_mat)
+	_add_3d_box_mat(pad_node, Vector3(-1.5, 0.03, 0), Vector3(0.1, 0.02, 3.2), ring_mat)
+	_add_3d_box_mat(pad_node, Vector3(1.5, 0.03, 0),  Vector3(0.1, 0.02, 3.2), ring_mat)
+
+	# Inner glowing emblem core
+	var core_mat := _mat_emissive(team_col.lightened(0.2), 2.2)
+	_add_3d_box_mat(pad_node, Vector3(0, 0.04, 0), Vector3(1.2, 0.02, 1.2), core_mat)
+
+	# Vertical beacon light
+	var light := OmniLight3D.new()
+	light.position = Vector3(0, 0.8, 0)
+	light.light_color = team_col
+	light.light_energy = 2.2
+	light.omni_range = 4.5
+	pad_node.add_child(light)
+
+
 func _make_player_3d(pid: int, hunter: bool, pos: Vector3, col: Color) -> CharacterBody3D:
 	var script := load("res://Scripts/Player3D.gd") as GDScript
 	var player := CharacterBody3D.new()
@@ -413,40 +2043,116 @@ func _build_2d_environment() -> void:
 	env_2d.name = "Environment2D"
 	add_child(env_2d)
 
-	var wall_col := Color(0.22, 0.22, 0.28)
-	var inner_col := Color(0.30, 0.30, 0.38)
+	# --- 2D IS THE TOP-DOWN SHADOW OF THE 3D ARENA ---------------------------
+	# Projection: 32 px = 1 m, 3D x -> 2D x, 3D z -> 2D y (height is dropped).
+	# 3D floor is 24 x 24 m (x,z in ±12) => interior [-384, 384].
+	# 3D outer walls are 25 x 1 m slabs centred on ±12.5 m => 800 x 32 px slabs
+	# centred on ±400. Inner walls A/B/C are the same three boxes as in 3D.
 
-	# --- Outer box ---
-	_add_2d_wall(env_2d, Vector2(0, 320), Vector2(900, 32), wall_col)    # floor
-	_add_2d_wall(env_2d, Vector2(0, -320), Vector2(900, 32), wall_col)   # ceiling
-	_add_2d_wall(env_2d, Vector2(-450, 0), Vector2(32, 672), wall_col)   # left
-	_add_2d_wall(env_2d, Vector2(450, 0), Vector2(32, 672), wall_col)    # right
+	# Backdrop
+	var bg_box := ColorRect.new()
+	bg_box.size = Vector2(1600, 1200)
+	bg_box.position = Vector2(-800, -600)
+	bg_box.color = Color(0.02, 0.03, 0.07)
+	env_2d.add_child(bg_box)
 
-	# --- Inner maze walls (A, B, C layout matching the 3D map) ---
-	# Scale factor: 32 units per 1 meter of 3D space
-	_add_2d_wall(env_2d, Vector2(-128, -128), Vector2(256, 32), inner_col) # A
-	_add_2d_wall(env_2d, Vector2(0, 0), Vector2(32, 288), inner_col)       # B
-	_add_2d_wall(env_2d, Vector2(128, 128), Vector2(256, 32), inner_col)   # C
+	# Floor grid: same 3 m (96 px) spacing as the 3D floor glyph strips.
+	var grid_col := Color(0.12, 0.45, 0.85, 0.35)
+	for i in range(-12, 13, 3):
+		var g: float = float(i) * 32.0
+		var vline := ColorRect.new()
+		vline.size = Vector2(2, 768)
+		vline.position = Vector2(g - 1.0, -384.0)
+		vline.color = grid_col
+		env_2d.add_child(vline)
+		var hline := ColorRect.new()
+		hline.size = Vector2(768, 2)
+		hline.position = Vector2(-384.0, g - 1.0)
+		hline.color = grid_col
+		env_2d.add_child(hline)
 
-	# --- Player 1 (Red Soldier — unarmed in 2D) ---
+	# Spawn pads: shadows of the 3D pads at (-8, 8) and (8, -8).
+	_build_2d_spawn_pad(env_2d, Vector2(-256.0, 256.0), Color(1.0, 0.15, 0.1))
+	_build_2d_spawn_pad(env_2d, Vector2(256.0, -256.0), Color(0.15, 0.45, 1.0))
+
+	# Walls — same boxes and colours as the 3D build.
+	var wall_col   := Color(0.10, 0.12, 0.18)   # 3D inner_mat
+	var outer_col  := Color(0.12, 0.14, 0.20)   # 3D wall_mat
+	var trim_red   := Color(1.0, 0.2, 0.1)      # 3D trim_red  (-Z and -X walls)
+	var trim_blue  := Color(0.15, 0.45, 1.0)    # 3D trim_blue (+Z and +X walls)
+	var inner_edge := Color(0.2, 0.7, 1.0)      # 3D inner wall top-edge glow
+
+	# Outer walls — 25 x 1 m slabs at z = ±12.5 and x = ±12.5
+	_add_2d_wall_neon(env_2d, Vector2(0, -400),  Vector2(800, 32), outer_col, trim_red)    # north (z = -12)
+	_add_2d_wall_neon(env_2d, Vector2(0, 400),   Vector2(800, 32), outer_col, trim_blue)   # south (z = +12)
+	_add_2d_wall_neon(env_2d, Vector2(-400, 0),  Vector2(32, 800), outer_col, trim_red)    # west  (x = -12)
+	_add_2d_wall_neon(env_2d, Vector2(400, 0),   Vector2(32, 800), outer_col, trim_blue)   # east  (x = +12)
+
+	# Inner maze walls — A (-4,-4) 8x1 m, B (0,0) 1x9 m, C (4,4) 8x1 m
+	_add_2d_wall_neon(env_2d, Vector2(-128, -128), Vector2(256, 32), wall_col, inner_edge) # A
+	_add_2d_wall_neon(env_2d, Vector2(0, 0),       Vector2(32, 288), wall_col, inner_edge) # B
+	_add_2d_wall_neon(env_2d, Vector2(128, 128),   Vector2(256, 32), wall_col, inner_edge) # C
+
+	# --- Player 1 (Iron Man — unarmed in 2D: he grapples) ---
 	p1_2d = _make_player_2d(1, false, P1_2D_SPAWN, Color(0.85, 0.15, 0.15))
 	env_2d.add_child(p1_2d)
+	_add_2d_player_glow(p1_2d, Color(1.0, 0.2, 0.15))
 
-	# --- Player 2 (Blue Assassin — armed in 2D) ---
+	# --- Player 2 (Blue — armed in 2D with the AEGIS 2D attack kit) ---
 	p2_2d = _make_player_2d(2, true, P2_2D_SPAWN, Color(0.20, 0.40, 1.0))
 	env_2d.add_child(p2_2d)
+	_add_2d_player_glow(p2_2d, Color(0.2, 0.6, 1.0))
 
 	# --- 2D Camera ---
 	var cam2d_script := load("res://Scripts/CameraController2D.gd") as GDScript
 	var cam2d := Camera2D.new()
 	cam2d.name = "Camera2D"
-	cam2d.zoom = Vector2(0.75, 0.75)
+	cam2d.zoom = Vector2(0.95, 0.95)
 	cam2d.set_script(cam2d_script)
-	cam2d.set("target", p2_2d)
+	cam2d.set("target", _human_2d())
 	env_2d.add_child(cam2d)
 
 
-func _add_2d_wall(parent: Node2D, pos: Vector2, sz: Vector2, col: Color) -> void:
+## 2D shadow of Main._build_stylized_spawn_pad(): 3.2 x 3.2 m base plate, 0.1 m
+## ring trim at ±1.5 m, 1.2 x 1.2 m emblem core, plus a beacon glow.
+func _build_2d_spawn_pad(parent: Node2D, pos: Vector2, team_col: Color) -> void:
+	var pad := Node2D.new()
+	pad.name = "SpawnPad2D"
+	pad.position = pos
+	parent.add_child(pad)
+
+	var base := ColorRect.new()
+	base.size = Vector2(102.4, 102.4)
+	base.position = -base.size * 0.5
+	base.color = Color(0.12, 0.14, 0.2)
+	pad.add_child(base)
+
+	for strip in [
+			[Vector2(-51.2, -48.0 - 1.6), Vector2(102.4, 3.2)],
+			[Vector2(-51.2,  48.0 - 1.6), Vector2(102.4, 3.2)],
+			[Vector2(-48.0 - 1.6, -51.2), Vector2(3.2, 102.4)],
+			[Vector2( 48.0 - 1.6, -51.2), Vector2(3.2, 102.4)]]:
+		var r := ColorRect.new()
+		r.position = strip[0]
+		r.size = strip[1]
+		r.color = team_col
+		pad.add_child(r)
+
+	var core := ColorRect.new()
+	core.size = Vector2(38.4, 38.4)
+	core.position = -core.size * 0.5
+	core.color = team_col.lightened(0.2)
+	pad.add_child(core)
+
+	var glow := PointLight2D.new()
+	glow.color = team_col
+	glow.energy = 1.0
+	glow.texture = _generate_radial_gradient_texture()
+	glow.texture_scale = 1.2
+	pad.add_child(glow)
+
+
+func _add_2d_wall_neon(parent: Node2D, pos: Vector2, sz: Vector2, col: Color, neon_col: Color) -> void:
 	var body := StaticBody2D.new()
 	body.position = pos
 	parent.add_child(body)
@@ -457,11 +2163,45 @@ func _add_2d_wall(parent: Node2D, pos: Vector2, sz: Vector2, col: Color) -> void
 	cs.shape = rect_shape
 	body.add_child(cs)
 
+	# Main wall block
 	var vis := ColorRect.new()
 	vis.size = sz
 	vis.position = -sz * 0.5
 	vis.color = col
 	body.add_child(vis)
+
+	# Outer glowing neon border lines
+	var border := ReferenceRect.new()
+	border.size = sz
+	border.position = -sz * 0.5
+	border.border_color = neon_col
+	border.border_width = 2.0
+	border.editor_only = false
+	body.add_child(border)
+
+
+func _add_2d_player_glow(parent: Node2D, glow_col: Color) -> void:
+	var glow := PointLight2D.new()
+	glow.name = "GlowLight"
+	glow.color = glow_col
+	glow.energy = 1.4
+	glow.texture = _generate_radial_gradient_texture()
+	glow.texture_scale = 1.5
+	parent.add_child(glow)
+
+
+func _generate_radial_gradient_texture() -> GradientTexture2D:
+	var tex := GradientTexture2D.new()
+	var grad := Gradient.new()
+	grad.set_color(0, Color(1, 1, 1, 1))
+	grad.set_color(1, Color(1, 1, 1, 0))
+	tex.gradient = grad
+	tex.fill = GradientTexture2D.FILL_RADIAL
+	tex.fill_from = Vector2(0.5, 0.5)
+	tex.fill_to = Vector2(0.5, 0.0)
+	tex.width = 128
+	tex.height = 128
+	return tex
 
 
 func _make_player_2d(pid: int, assassin: bool, pos: Vector2, col: Color) -> CharacterBody2D:
@@ -473,9 +2213,14 @@ func _make_player_2d(pid: int, assassin: bool, pos: Vector2, col: Color) -> Char
 	player.set("player_id", pid)
 	player.set("is_assassin", assassin)
 	
-	# Put players on layer 2, collide with walls(1) and players(2)
+	# Put players on layer 2 and collide with the arena walls (1) ONLY.
+	# 2D fighters must not be solid to each other: a body-to-body lock (human
+	# pushing into the AI / the AI walking straight into the human) froze both
+	# 32 px apart for seconds at a time — godot2026-12-25T11.19.05.log.
+	# WeaponFactory2D hit-scans still hit the enemy: they cast on mask 3 and
+	# the enemy body stays on layer 2.
 	player.collision_layer = 2
-	player.collision_mask = 3
+	player.collision_mask = 1
 
 	var rect_shape := RectangleShape2D.new()
 	rect_shape.size = Vector2(32, 60)
@@ -531,62 +2276,98 @@ func _build_hud() -> void:
 	hitmarker.visible = false
 	hud.add_child(hitmarker)
 
-	# Health Bar Styles
-	var bg_style = StyleBoxFlat.new()
-	bg_style.bg_color = Color(0.1, 0.1, 0.1, 0.8)
-	var p1_fill = StyleBoxFlat.new()
-	p1_fill.bg_color = Color(0.85, 0.15, 0.15)
-	var p2_fill = StyleBoxFlat.new()
-	p2_fill.bg_color = Color(0.20, 0.40, 1.0)
+	# Health Bar Styles (Glassmorphism & Sci-Fi Borders)
+	var bg_style := StyleBoxFlat.new()
+	bg_style.bg_color = Color(0.06, 0.08, 0.14, 0.85)
+	bg_style.border_width_left = 2; bg_style.border_width_right = 2
+	bg_style.border_width_top = 2; bg_style.border_width_bottom = 2
+	bg_style.border_color = Color(0.2, 0.35, 0.6, 0.5)
+	bg_style.corner_radius_top_left = 6; bg_style.corner_radius_top_right = 6
+	bg_style.corner_radius_bottom_left = 6; bg_style.corner_radius_bottom_right = 6
 
-	# P1 Health Bar
+	var p1_fill := StyleBoxFlat.new()
+	p1_fill.bg_color = Color(0.95, 0.2, 0.15)
+	p1_fill.border_width_right = 3
+	p1_fill.border_color = Color(1.0, 0.7, 0.2)
+	p1_fill.corner_radius_top_left = 6; p1_fill.corner_radius_bottom_left = 6
+
+	var p2_fill := StyleBoxFlat.new()
+	p2_fill.bg_color = Color(0.15, 0.5, 1.0)
+	p2_fill.border_width_right = 3
+	p2_fill.border_color = Color(0.4, 0.9, 1.0)
+	p2_fill.corner_radius_top_left = 6; p2_fill.corner_radius_bottom_left = 6
+
+	# P1 Health Container (Left Top)
 	var p1_bar := ProgressBar.new()
 	p1_bar.name = "P1Bar"
 	p1_bar.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	p1_bar.position = Vector2(20, 20)
-	p1_bar.size = Vector2(300, 28)
+	p1_bar.position = Vector2(24, 20)
+	p1_bar.size = Vector2(320, 26)
 	p1_bar.max_value = 100.0
 	p1_bar.value = 100.0
+	p1_bar.show_percentage = true
 	p1_bar.add_theme_stylebox_override("background", bg_style)
 	p1_bar.add_theme_stylebox_override("fill", p1_fill)
 	hud.add_child(p1_bar)
 
 	var p1_label := Label.new()
-	p1_label.text = "P1 — RED SOLDIER"
+	p1_label.name = "P1Label"
+	p1_label.text = "P1 — IRON MAN"
 	p1_label.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	p1_label.position = Vector2(20, 52)
+	p1_label.position = Vector2(24, 50)
+	p1_label.add_theme_color_override("font_color", Color(1.0, 0.45, 0.4))
+	p1_label.add_theme_font_size_override("font_size", 14)
 	hud.add_child(p1_label)
 
-	# P2 Health Bar
+	# P2 Health Container (Right Top)
 	var p2_bar := ProgressBar.new()
 	p2_bar.name = "P2Bar"
 	p2_bar.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	p2_bar.position = Vector2(-320, 20)
-	p2_bar.size = Vector2(300, 28)
+	p2_bar.position = Vector2(-344, 20)
+	p2_bar.size = Vector2(320, 26)
 	p2_bar.max_value = 100.0
 	p2_bar.value = 100.0
+	p2_bar.show_percentage = true
 	p2_bar.add_theme_stylebox_override("background", bg_style)
 	p2_bar.add_theme_stylebox_override("fill", p2_fill)
 	hud.add_child(p2_bar)
 
 	var p2_label := Label.new()
+	p2_label.name = "P2Label"
 	p2_label.text = "P2 — BLUE ASSASSIN"
 	p2_label.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	p2_label.position = Vector2(-320, 52)
-	p2_label.size = Vector2(300, 30)
+	p2_label.position = Vector2(-344, 50)
+	p2_label.size = Vector2(320, 24)
 	p2_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	p2_label.add_theme_color_override("font_color", Color(0.4, 0.75, 1.0))
+	p2_label.add_theme_font_size_override("font_size", 14)
 	hud.add_child(p2_label)
 
-	# Mode Label (center top)
+	# Mode Panel & Banner Container (Center Top)
+	var mode_panel := PanelContainer.new()
+	mode_panel.name = "ModePanel"
+	mode_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	mode_panel.position = Vector2(-280, 16)
+	mode_panel.size = Vector2(560, 48)
+
+	var banner_style := StyleBoxFlat.new()
+	banner_style.bg_color = Color(0.05, 0.07, 0.14, 0.9)
+	banner_style.border_width_left = 2; banner_style.border_width_right = 2
+	banner_style.border_width_top = 2; banner_style.border_width_bottom = 2
+	banner_style.border_color = Color(0.2, 0.6, 1.0, 0.8)
+	banner_style.corner_radius_top_left = 10; banner_style.corner_radius_top_right = 10
+	banner_style.corner_radius_bottom_left = 10; banner_style.corner_radius_bottom_right = 10
+	mode_panel.add_theme_stylebox_override("panel", banner_style)
+	hud.add_child(mode_panel)
+
 	var mode_label := Label.new()
 	mode_label.name = "ModeLabel"
-	mode_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	mode_label.position = Vector2(-300, 20)
-	mode_label.size = Vector2(600, 40)
 	mode_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	mode_label.add_theme_font_size_override("font_size", 28)
+	mode_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	mode_label.add_theme_font_size_override("font_size", 18)
+	mode_label.add_theme_color_override("font_color", Color(0.95, 0.95, 1.0))
 	mode_label.text = "STATE A — 3D GROUND-WALK"
-	hud.add_child(mode_label)
+	mode_panel.add_child(mode_label)
 
 	# Winner Label (center, hidden)
 	var winner_label := Label.new()
@@ -646,7 +2427,7 @@ func _build_hud() -> void:
 	pop_title.name = "Title"
 	pop_title.text = "PISTOL"
 	pop_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	pop_title.add_theme_font_size_override("font_size", 22)
+	pop_title.add_theme_font_size_override("font_size", 18)
 	pop_title.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 1.0))
 	pop_vbox.add_child(pop_title)
 
@@ -680,9 +2461,11 @@ func _build_help_overlay() -> PanelContainer:
 	var panel := PanelContainer.new()
 	panel.name = "HelpPanel"
 	panel.visible = false
-	panel.set_anchors_preset(Control.PRESET_CENTER)
-	panel.position = Vector2(-400, -300)
-	panel.size = Vector2(800, 600)
+	panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel.offset_left = 60.0
+	panel.offset_top = 14.0
+	panel.offset_right = -60.0
+	panel.offset_bottom = -14.0
 	panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	
 	var bg_style := StyleBoxFlat.new()
@@ -698,90 +2481,125 @@ func _build_help_overlay() -> PanelContainer:
 	bg_style.corner_radius_bottom_right = 8
 	panel.add_theme_stylebox_override("panel", bg_style)
 	
+	# scrollable: the AEGIS + numpad key list fits any window height
+	var sc := ScrollContainer.new()
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	panel.add_child(sc)
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 8)
-	panel.add_child(vbox)
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.add_child(vbox)
 	
 	var margin := MarginContainer.new()
-	margin.add_theme_constant_override("margin_left", 20)
-	margin.add_theme_constant_override("margin_top", 20)
-	margin.add_theme_constant_override("margin_right", 20)
-	margin.add_theme_constant_override("margin_bottom", 20)
+	margin.add_theme_constant_override("margin_left", 14)
+	margin.add_theme_constant_override("margin_top", 12)
+	margin.add_theme_constant_override("margin_right", 14)
+	margin.add_theme_constant_override("margin_bottom", 12)
 	vbox.add_child(margin)
 	
 	var content := VBoxContainer.new()
-	content.add_theme_constant_override("separation", 12)
+	content.add_theme_constant_override("separation", 3)
 	margin.add_child(content)
 	
 	# Title
 	var title := Label.new()
 	title.text = "CONTROLS"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 36)
+	title.add_theme_font_size_override("font_size", 26)
 	title.add_theme_color_override("font_color", Color(0.3, 0.6, 1.0))
 	content.add_child(title)
 	
 	var spacer1 := Control.new()
-	spacer1.custom_minimum_size = Vector2(0, 10)
+	spacer1.custom_minimum_size = Vector2(0, 4)
 	content.add_child(spacer1)
 	
 	# P1 Section
 	var p1_title := Label.new()
-	p1_title.text = "PLAYER 1 — RED SOLDIER"
-	p1_title.add_theme_font_size_override("font_size", 22)
+	p1_title.text = "PLAYER 1 — IRON MAN"
+	p1_title.add_theme_font_size_override("font_size", 18)
 	p1_title.add_theme_color_override("font_color", Color(0.85, 0.15, 0.15))
 	content.add_child(p1_title)
 	
-	_add_help_line(content, "WASD", "Move")
-	_add_help_line(content, "Space", "Jump")
-	_add_help_line(content, "Shift", "Run")
-	_add_help_line(content, "Alt", "Crouch")
-	_add_help_line(content, "Mouse / Left Click", "Aim & Shoot (3D Mode)")
-	_add_help_line(content, "1, 2, 3, 4 / Scroll", "Switch Weapon (Pistol/Rifle/Shotgun/C4)")
-	_add_help_line(content, "G / Right Click", "Throw / Detonate GTA 5 Sticky Bomb")
-	_add_help_line(content, "F", "Grapple Hook (2D Mode)")
-	_add_help_line(content, "Ctrl+WASD", "Steer Grapple Reticle")
-	_add_help_line(content, "E", "Release Grapple")
+	_add_help_line(content, "W A S D  /  Mouse", "Move  /  Steer + Aim   —   AEGIS layout")
+	_add_help_line(content, "Space (tap / hold)", "Lift off  /  Climb  (fly up)")
+	_add_help_line(content, "C  /  Left Ctrl", "Descend  /  Land  (fly down)")
+	_add_help_line(content, "Shift", "Sprint  /  Flight Boost  (hold to boost + roll)")
+	_add_help_line(content, "F", "Toggle Repulsor Flight  (cut the jets = free-fall)")
+	_add_help_line(content, "V", "FRONT FLIP — somersault (on foot: launches into flight)")
+	_add_help_line(content, "A / D + V", "CORKSCREW — barrel roll that shifts your flight path sideways")
+	_add_help_line(content, "U", "VERTICAL LOOP — full circle, levels out (needs headroom)")
+	_add_help_line(content, "Z  /  B", "REVERSAL (turn 180° and fly back)  /  AIR DASH (1.1 s lockout)")
+	_add_help_line(content, "Alt (hold)", "DRIFT — air brake / slidey banked turns")
+	_add_help_line(content, "LMB / RMB (hold)", "Palm Repulsor pulses / Twin Repulsor Beam (+ Aim Zoom)")
+	_add_help_line(content, "1 / 2", "Core Burst (chest beam) / Shoulder Salvo (6 rockets)")
+	_add_help_line(content, "3 (hold) / 4", "Fire Jets (flamethrower) / Solar Sweep (twin arm beams)")
+	_add_help_line(content, "5", "AEGIS FIELD — absorbs 3 attacks in 3.2 s (9 s recharge)")
+	_add_help_line(content, "Q / X", "Shock Wave (6.5 m burst) / Fracture (long-range blast)")
+	_add_help_line(content, "E (flying) / Shift ram", "Dive Slam (62 m/s dive) / Boost Ram")
+	_add_help_line(content, "J  (+W = Uppercut)", "Melee combo Jab-Cross-Kick   ·   2D: J / LMB = Palm Repulsor fire")
+	_add_help_line(content, "K (hold) / L / S+L", "AEGIS Guard + parry / Evade dash / Back Roll")
+	_add_help_line(content, "T  /  ;", "Throw C4 Sticky Bomb  /  Detonate it")
+	_add_help_line(content, "[  /  ]  /  H", "Crouch  /  Prone  /  Open this manual   (Alt · Z are AEGIS keys)" )
 	
 	var spacer2 := Control.new()
-	spacer2.custom_minimum_size = Vector2(0, 15)
+	spacer2.custom_minimum_size = Vector2(0, 8)
 	content.add_child(spacer2)
 	
 	# P2 Section
 	var p2_title := Label.new()
-	p2_title.text = "PLAYER 2 — BLUE ASSASSIN"
-	p2_title.add_theme_font_size_override("font_size", 22)
+	p2_title.text = "PLAYER 2 — BLUE IRON MAN (3D) / BLUE ASSASSIN (2D)"
+	p2_title.add_theme_font_size_override("font_size", 18)
 	p2_title.add_theme_color_override("font_color", Color(0.2, 0.4, 0.95))
 	content.add_child(p2_title)
 	
-	_add_help_line(content, "Arrow Keys", "Move")
-	_add_help_line(content, "RCtrl", "Jump / Drop from Ceiling")
-	_add_help_line(content, "RShift", "Run")
-	_add_help_line(content, "Tab", "Crouch")
-	_add_help_line(content, "Mouse / Left Click", "Aim & Shoot (2D Mode)")
+	_add_help_line(content, "KP 8 / 5 / 4 / 6", "Move  (KP 8 up · KP 5 down · KP 4 left · KP 6 right)")
+	_add_help_line(content, ".  /  /", "Punch (Embiggen)  ·  2D: . = Grapple  /  Jump")
+	_add_help_line(content, "KP Enter (hold) / KP 2", "Run  /  Crouch")
+	_add_help_line(content, "KP . (numpad)", "Prone")
+	_add_help_line(content, "KP /  (hold)", "AEGIS Guard — blocks 82% of frontal damage (auto-faces attacker)")
+	_add_help_line(content, "KP /  (tap on impact)", "PERFECT GUARD parry — negates hit + riposte shockwave, 0.53 s invuln")
+	_add_help_line(content, "KP -  (subtract)", "AEGIS FIELD — absorbs 3 attacks in 3.2 s (9 s recharge)")
+	_add_help_line(content, "KP *  (multiply)", "Evade dash (invulnerability frames)")
+	_add_help_line(content, "KP 5 + KP *", "Back Roll (invulnerability frames)")
+	_add_help_line(content, "KP 0 (2D grapple)", "Release / bail grapple   ·   hold KP + = steer the grapple reticle")
+	_add_help_line(content, "KP 7 (3D)", "ANT-MAN SHRINK toggle (0.24x) — tiny, fast, takes 42% damage")
+	_add_help_line(content, "KP 9 (3D)", "ANT-MAN GIANT toggle (2.7x) — armoured (62%), slow, heavy hits")
+	_add_help_line(content, "KP 0 (3D)", "Pym Stomp — shockwave 1.5 m 8 / 2.6 m 15 / 4.8 m 34 dmg")
+	_add_help_line(content, "F5 hold → release (3D)", "GLOO WALL - Free Fire two-step throw: hold to show a live ice hologram (pitch down = close, pitch up = far up to 6 m; yaw follows camera), release to lob a fast ice grenade that expands into a 200 HP glacial wall. Cracks as it takes damage, melts after 22 s, blocks shots and movement for both sides, slows anyone touching the frozen Pym gel. Max 3 walls - a 4th shatters the oldest. Switch abilities while holding to cancel")
+	_add_help_line(content, "F6 (3D)", "Smart Throw toggle (OFF by default) - ON: one tap on F5 deploys the Gloo Wall instantly in front of Blue, skipping the preview & grenade")
+	_add_help_line(content, "KP 3 / . (3D)", "Embiggen Punch — 6 / 12 / 32 dmg by size + knockback")
+	_add_help_line(content, "KP 1 (3D)", "Plant Clone at Crosshair (then hold KP + and press 1-9 to hop that body)")
+	_add_help_line(content, "LMB / J / 1-4 (2D)", "AEGIS 2D kit: Palm Repulsor · Twin Beam · Core Burst · Salvo · Fire Jets · Solar Sweep")
+	_add_help_line(content, "Q / X / E / T / ; (2D)", "Shock Wave · Fracture · Dive Slam · Throw C4 / Detonate")
+	_add_help_line(content, "F2 (2D)", "Switch 2D Camera View")
 	
 	var spacer3 := Control.new()
-	spacer3.custom_minimum_size = Vector2(0, 15)
+	spacer3.custom_minimum_size = Vector2(0, 8)
 	content.add_child(spacer3)
 	
 	# General Controls
 	var gen_title := Label.new()
 	gen_title.text = "GENERAL"
-	gen_title.add_theme_font_size_override("font_size", 22)
+	gen_title.add_theme_font_size_override("font_size", 18)
 	gen_title.add_theme_color_override("font_color", Color(0.7, 0.7, 0.8))
 	content.add_child(gen_title)
 	
-	_add_help_line(content, "Shift + ?", "Toggle This Help")
+	_add_help_line(content, "H  /  Shift + ?", "Toggle This Manual")
+	_add_help_line(content, "M", "Mute / Unmute Game Sound")
 	_add_help_line(content, "Ctrl + R", "Restart Game")
-	_add_help_line(content, "V", "Switch Camera (Red ↔ Blue)")
+	_add_help_line(content, "Mouse", "AEGIS Shoulder Camera Look")
+	_add_help_line(content, "Arrows  /  Mouse", "Steer + Aim the AEGIS camera (arrow keys = keyboard look)")
+	_add_help_line(content, "F1", "Switch Camera Target (P1 ↔ P2)")
+	_add_help_line(content, "F8", "Force Dimension Swap (debug)")
 	
 	var spacer4 := Control.new()
-	spacer4.custom_minimum_size = Vector2(0, 10)
+	spacer4.custom_minimum_size = Vector2(0, 4)
 	content.add_child(spacer4)
 	
 	# Close hint
 	var close_hint := Label.new()
-	close_hint.text = "Press Shift + ? again to close"
+	close_hint.text = "Press H (or Shift + ?) again to close"
 	close_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	close_hint.add_theme_font_size_override("font_size", 16)
 	close_hint.add_theme_color_override("font_color", Color(0.5, 0.5, 0.6))
@@ -797,14 +2615,17 @@ func _add_help_line(parent: VBoxContainer, key: String, action: String) -> void:
 	
 	var key_label := Label.new()
 	key_label.text = key
-	key_label.custom_minimum_size = Vector2(220, 0)
-	key_label.add_theme_font_size_override("font_size", 18)
+	key_label.custom_minimum_size = Vector2(290, 0)
+	key_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	key_label.add_theme_font_size_override("font_size", 14)
 	key_label.add_theme_color_override("font_color", Color(1.0, 0.95, 0.7))
 	hbox.add_child(key_label)
 	
 	var action_label := Label.new()
 	action_label.text = action
-	action_label.add_theme_font_size_override("font_size", 18)
+	action_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	action_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	action_label.add_theme_font_size_override("font_size", 14)
 	action_label.add_theme_color_override("font_color", Color(0.85, 0.85, 0.9))
 	hbox.add_child(action_label)
 
@@ -879,3 +2700,426 @@ func _setup_ai() -> void:
 	if ai_2d: ai_2d.set("ai_controller", ai_controller)
 
 	ai_controller.call("setup", ai_3d, ai_2d, enemy_3d, enemy_2d)
+
+
+## --probe-2d: automated regression probe for the 2D bugs captured in the user's
+## log godot2026-12-25T11.19.05.log:
+##   A) body-to-body lock — the two 2D fighters were solid to each other, so
+##      walking into the other fighter froze both in place (log: BLUE frozen
+##      with Vel (0,0) while pressing keys, RED repeating identical frames 10x).
+##   B) traversal-macro lockout — once the line to the target was clear the
+##      executor stopped being ticked, so is_active() stayed true, the exclusive
+##      lockout froze the AI brain and it only hugged the target + spam-jumped.
+## Boots "vs AI (Human Blue)" in 2D (AI = Red, the grappler) and drives Blue
+## with simulated key presses.
+func _run_2d_probe() -> void:
+	await get_tree().create_timer(0.2).timeout
+	# menu background: shipped res:// art must resolve (old hardcoded d:/ path errored)
+	var _mbg = menu_instance.get_node_or_null("BackgroundArt") if menu_instance else null
+	_slog("[2DPROBE] menu_bg res=" + str(ResourceLoader.exists("res://menu_bg.png")) + str(" tex=") + str(_mbg != null and _mbg.texture != null) + str(" tex_size=") + str((_mbg.texture.get_size() if _mbg != null and _mbg.texture != null else Vector2.ZERO)))
+	GameManager.ai_mode = true
+	GameManager.ai_plays_as = 1
+	GameManager.ai_difficulty = 2
+	GameManager.is_3d_mode = false
+	_start_game()
+	await get_tree().create_timer(0.5).timeout
+	if GameManager.timer:
+		GameManager.timer.stop()
+	var wt = GameManager.get("_warning_timer")
+	if wt:
+		wt.stop()
+	if ai_controller == null or p1_2d == null or p2_2d == null:
+		_slog("[2DPROBE] ABORT missing ai/players")
+		_dump_smoke()
+		get_tree().quit()
+		return
+	var ai = ai_controller
+	_slog("[2DPROBE] start pid=" + str(ai.get("ai_player_id")) + str(" mode_3d=") + str(GameManager.is_3d_mode) + str(" p1_layer=") + str(p1_2d.collision_layer) + str(" p1_mask=") + str(p1_2d.collision_mask) + str(" p2_mask=") + str(p2_2d.collision_mask))
+
+	# ── Phase 1: Blue walks straight into a frozen Red — must pass through ───
+	ai.call("_zero_virtual_inputs")
+	ai.set("_enabled", false)
+	p1_2d.call("reset_state", Vector2(-260.0, 354.0))
+	p2_2d.call("reset_state", Vector2(-120.0, 354.0))
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var p1x0: float = p1_2d.global_position.x
+	var p2x0: float = p2_2d.global_position.x
+	Input.action_press("p2_left")
+	await get_tree().create_timer(1.5).timeout
+	Input.action_release("p2_left")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var p1x1: float = p1_2d.global_position.x
+	var p2x1: float = p2_2d.global_position.x
+	var crossed: bool = p2x1 < p1x1 - 12.0
+	_slog("[2DPROBE] pass_through red_x=" + str(snappedf(p1x1, 0.1)) + str(" (was ") + str(snappedf(p1x0, 0.1)) + str(") blue_x=") + str(snappedf(p2x0, 0.1)) + str("->") + str(snappedf(p2x1, 0.1)) + str(" crossed=") + str(crossed))
+
+	# ── Phase 2: live AI, open floor lane, clear LOS from tick 0 ─────────────
+	ai.set("_enabled", true)
+	p1_2d.call("reset_state", Vector2(-250.0, 354.0))
+	p2_2d.call("reset_state", Vector2(150.0, 354.0))
+	await get_tree().physics_frame
+	var t: float = 0.0
+	var lock_max: float = 0.0
+	var cur_lock: float = 0.0
+	var still_max: float = 0.0
+	var cur_still: float = 0.0
+	var hug_max: float = 0.0
+	var ai_path: float = 0.0
+	var wall_kicks: int = 0
+	var cur_hug: float = 0.0
+	var jump_hug: int = 0
+	var zips: int = 0
+	var min_dist: float = 99999.0
+	var max_dist: float = 0.0
+	var states: Dictionary = {}
+	var prev_grapple: int = int(p1_2d.get("_grapple_state"))
+	var prev_p1: Vector2 = p1_2d.global_position
+	var blue_start_x: float = p2_2d.global_position.x
+	var blue_max_step: float = 0.0
+	var blue_pressed_t: float = 0.0
+	var blue_blocked_t: float = 0.0
+	var press_at: float = 3.0
+	var release_at: float = 5.0
+	var prev_p2: Vector2 = p2_2d.global_position
+	while t < 14.0:
+		await get_tree().create_timer(0.1).timeout
+		t += 0.1
+		var p1p: Vector2 = p1_2d.global_position
+		var p2p: Vector2 = p2_2d.global_position
+		var d: float = p1p.distance_to(p2p)
+		min_dist = minf(min_dist, d)
+		max_dist = maxf(max_dist, d)
+		var st: int = int(ai.get("_state"))
+		states[st] = int(states.get(st, 0)) + 1
+		var ex = ai.get("_traversal_executor_2d")
+		if ex != null and ex.call("is_active") and bool(ai.call("_is_path_clear_2d", p1p, p2p)):
+			cur_lock += 0.1
+		else:
+			cur_lock = 0.0
+		lock_max = maxf(lock_max, cur_lock)
+		var mv: Vector2 = ai.get("_virt_move")
+		var p1_moved: float = p1p.distance_to(prev_p1)
+		if mv.length() > 0.2 and p1_moved < 0.5:
+			cur_still += 0.1
+		else:
+			cur_still = 0.0
+		still_max = maxf(still_max, cur_still)
+		if d < 44.0:
+			cur_hug += 0.1
+			if bool(ai.get("_virt_jump")):
+				jump_hug += 1
+		else:
+			cur_hug = 0.0
+		hug_max = maxf(hug_max, cur_hug)
+		var gs: int = int(p1_2d.get("_grapple_state"))
+		if gs == 2 and prev_grapple != 2:
+			zips += 1
+		prev_grapple = gs
+		ai_path += p1_moved
+		if bool(ai.get("_virt_walljump")):
+			wall_kicks += 1
+		prev_p1 = p1p
+		# human: walk left into Red for 2 s, mid-run
+		var pressing: bool = Input.is_action_pressed("p2_left")
+		if t >= press_at and t < release_at:
+			if not pressing:
+				Input.action_press("p2_left")
+			blue_pressed_t += 0.1
+			if p2p.distance_to(prev_p2) < 0.5:
+				blue_blocked_t += 0.1
+		elif pressing:
+			Input.action_release("p2_left")
+		blue_max_step = maxf(blue_max_step, p2p.distance_to(prev_p2))
+		prev_p2 = p2p
+		if float(GameManager.get_health(2)) < 50.0 or float(GameManager.get_health(1)) < 50.0:
+			_smoke_heal()
+	if Input.is_action_pressed("p2_left"):
+		Input.action_release("p2_left")
+	_slog("[2DPROBE] ai_run dur=14.0 lockout_max_s=" + str(snappedf(lock_max, 0.1)) + str(" still_max_s=") + str(snappedf(still_max, 0.1)) + str(" hug_max_s=") + str(snappedf(hug_max, 0.1)) + str(" jump_while_hug=") + str(jump_hug) + str(" zips=") + str(zips) + str(" dist=") + str(snappedf(min_dist, 0.1)) + str("..") + str(snappedf(max_dist, 0.1)) + str(" ai_path=") + str(snappedf(ai_path, 1.0)) + str(" wall_kicks=") + str(wall_kicks) + str(" states=") + str(states))
+	_slog("[2DPROBE] human blue_start_x=" + str(snappedf(blue_start_x, 0.1)) + str(" blue_end_x=") + str(snappedf(p2_2d.global_position.x, 0.1)) + str(" max_step=") + str(snappedf(blue_max_step, 0.01)) + str(" pressed_s=") + str(snappedf(blue_pressed_t, 0.1)) + str(" blocked_s=") + str(snappedf(blue_blocked_t, 0.1)))
+	_slog("[2DPROBE] RESULT pass_through=" + str(crossed) + str(" lockout_free=") + str(lock_max < 0.45) + str(" ai_not_frozen=") + str(still_max < 1.5 and ai_path > 250.0) + str(" human_free=") + str(blue_blocked_t <= 0.3))
+	_slog("[2DPROBE] DONE")
+	_dump_smoke()
+	get_tree().quit()
+
+
+## --bench: CPU / frame-time profiling hook. Boots a 2D vs-AI match, samples the
+## engine monitors for 5 s, flips to 3D, samples again, and logs fps, process /
+## physics ms per frame, draw calls, node/object counts and the cost of one AI
+## tick (2D and 3D).
+func _run_bench() -> void:
+	await get_tree().create_timer(0.2).timeout
+	GameManager.ai_mode = true
+	GameManager.ai_plays_as = 1
+	GameManager.ai_difficulty = 2
+	GameManager.is_3d_mode = false
+	_start_game()
+	await get_tree().create_timer(0.5).timeout
+	if GameManager.timer:
+		GameManager.timer.stop()
+	var wt = GameManager.get("_warning_timer")
+	if wt:
+		wt.stop()
+	_slog("[BENCH] vsync=" + str(DisplayServer.window_get_vsync_mode()) + " max_fps=" + str(Engine.max_fps) + " tps=" + str(Engine.physics_ticks_per_second) + " method=" + str(RenderingServer.get_current_rendering_method()) + " vp=" + str(get_viewport().get_visible_rect().size) + " win=" + str(DisplayServer.window_get_size()) + " refresh=" + str(DisplayServer.screen_get_refresh_rate()))
+	for pass_i in 2:
+		var tag: String = "2d" if pass_i == 0 else "3d"
+		if pass_i == 1:
+			GameManager.is_3d_mode = true
+			GameManager.mode_changed.emit(true)
+			await get_tree().create_timer(0.6).timeout
+		await get_tree().create_timer(1.0).timeout
+		GameManager.prof.clear()
+		GameManager.prof_on = true
+		var t0: int = Time.get_ticks_usec()
+		var frames0: int = Engine.get_frames_drawn()
+		var proc_sum: float = 0.0
+		var phys_sum: float = 0.0
+		var n: int = 0
+		while Time.get_ticks_usec() - t0 < 5000000:
+			await get_tree().process_frame
+			proc_sum += Performance.get_monitor(Performance.TIME_PROCESS)
+			phys_sum += Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)
+			n += 1
+		GameManager.prof_on = false
+		var secs: float = float(Time.get_ticks_usec() - t0) / 1000000.0
+		var frames: int = Engine.get_frames_drawn() - frames0
+		_slog("[BENCH] " + tag + " fps=" + str(snappedf(float(frames) / maxf(secs, 0.001), 0.1)) + str(" n=") + str(n) + str(" process_ms=") + str(snappedf(proc_sum / maxf(1.0, float(n)) * 1000.0, 0.01)) + str(" physics_ms=") + str(snappedf(phys_sum / maxf(1.0, float(n)) * 1000.0, 0.01)) + str(" draw_calls=") + str(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)) + str(" nodes=") + str(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)) + str(" objects=") + str(Performance.get_monitor(Performance.OBJECT_COUNT)) + str(" mem_mb=") + str(snappedf(Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, 1.0)))
+		_slog("[BENCH] " + tag + " prof_ms_total n=" + str(n) + " " + GameManager.prof_line())
+		var ai0: int = Time.get_ticks_usec()
+		if ai_controller != null:
+			ai_controller.call("_process", 0.016)
+		_slog("[BENCH] " + tag + " ai_tick_ms=" + str(snappedf(float(Time.get_ticks_usec() - ai0) / 1000.0, 0.01)))
+	_slog("[BENCH] DONE")
+	_dump_smoke()
+	get_tree().quit()
+
+
+## Instances the Blender-made COL vehicle (Assets/Veh_GreenCrane.glb) under the 3D
+## environment with a solid box collider. Returns the spawned root, or null when
+## the asset is missing (the game then simply runs without the prop).
+func _spawn_col_vehicle(parent: Node3D) -> Node3D:
+	if parent == null or not ResourceLoader.exists(VEH_SCENE_PATH):
+		return null
+	var ps := load(VEH_SCENE_PATH) as PackedScene
+	if ps == null:
+		return null
+	var veh := ps.instantiate() as Node3D
+	if veh == null:
+		return null
+	veh.name = "COL_Vehicle"
+	veh.position = VEH_SPAWN_POS
+	veh.rotation_degrees = Vector3(0.0, VEH_SPAWN_YAW_DEG, 0.0)
+	var body := StaticBody3D.new()
+	body.name = "COL_Vehicle_Col"
+	body.collision_layer = 1
+	body.collision_mask = 0
+	var shape := BoxShape3D.new()
+	shape.size = Vector3(2.02, 2.00, 3.05)
+	var cs := CollisionShape3D.new()
+	cs.name = "COL_Vehicle_Shape"
+	cs.shape = shape
+	cs.position = Vector3(0.0, 1.00, 0.02)
+	body.add_child(cs)
+	veh.add_child(body)
+	# Shadowless work-light above the machine so it reads in the dark SE corner
+	var lamp := OmniLight3D.new()
+	lamp.name = "COL_Vehicle_Lamp"
+	lamp.position = Vector3(0.0, 4.1, 0.0)
+	lamp.light_color = Color(1.0, 0.92, 0.80)
+	lamp.light_energy = 3.2
+	lamp.omni_range = 9.0
+	lamp.shadow_enabled = false
+	veh.add_child(lamp)
+	veh.add_to_group("col_vehicle")
+	parent.add_child(veh)
+	return veh
+
+
+func _veh_collect(n: Node, xf: Transform3D, info: Dictionary) -> void:
+	var t := xf
+	if n is Node3D:
+		t = xf * (n as Node3D).transform
+	if n is MeshInstance3D:
+		var mesh: Mesh = (n as MeshInstance3D).mesh
+		if mesh != null:
+			var ab: AABB = t * mesh.get_aabb()
+			info["meshes"] = int(info["meshes"]) + 1
+			if int(info["meshes"]) == 1:
+				info["aabb"] = ab
+			else:
+				info["aabb"] = (info["aabb"] as AABB).merge(ab)
+			for s in mesh.get_surface_count():
+				info["surfaces"] = int(info["surfaces"]) + 1
+				var arr: Array = mesh.surface_get_arrays(s)
+				var verts = arr[Mesh.ARRAY_VERTEX]
+				var vc: int = (verts as PackedVector3Array).size() if verts != null else 0
+				var idx = arr[Mesh.ARRAY_INDEX]
+				var tc: int = int((idx as PackedInt32Array).size()) / 3 if idx != null else vc / 3
+				info["tris"] = int(info["tris"]) + tc
+	for c in n.get_children():
+		_veh_collect(c, t, info)
+
+
+## --veh-probe: verifies the imported COL vehicle asset in-engine (node tree,
+## mesh/triangle stats, world AABB), spawns it in the arena and saves two proof
+## screenshots (veh_probe_1/2.png + .jpg, 800 px) plus draw-call numbers.
+func _run_veh_probe() -> void:
+	await get_tree().create_timer(0.2).timeout
+	GameManager.ai_mode = true
+	GameManager.ai_plays_as = 1
+	GameManager.is_3d_mode = true
+	_start_game()
+	await get_tree().create_timer(0.5).timeout
+	if GameManager.timer:
+		GameManager.timer.stop()
+	var wt = GameManager.get("_warning_timer")
+	if wt:
+		wt.stop()
+	var v: Node3D = null
+	for n in get_tree().get_nodes_in_group("col_vehicle"):
+		v = n as Node3D
+		break
+	if v == null:
+		_slog("[VEH] spawn=FAILED asset_exists=" + str(ResourceLoader.exists(VEH_SCENE_PATH)))
+		_dump_smoke()
+		get_tree().quit()
+		return
+	_slog("[VEH] spawn=ok root=" + str(v.name) + " pos=" + str(v.global_position.snapped(Vector3(0.001, 0.001, 0.001))) + " yaw=" + str(v.rotation_degrees.y))
+	for c in v.find_children("*", "Node3D", true, false):
+		var c3 := c as Node3D
+		var w: Vector3 = c3.global_position - v.global_position
+		_slog("[VEH] node=" + str(v.get_path_to(c)) + " local=" + str(c3.position.snapped(Vector3(0.001, 0.001, 0.001))) + " world_rel=" + str(w.snapped(Vector3(0.01, 0.01, 0.01))))
+	var info := {"meshes": 0, "surfaces": 0, "tris": 0, "aabb": AABB()}
+	_veh_collect(v, Transform3D(), info)
+	var ab: AABB = info["aabb"]
+	_slog("[VEH] meshes=" + str(info["meshes"]) + " surfaces=" + str(info["surfaces"]) + " tris=" + str(info["tris"]) + " aabb_pos=" + str(ab.position.snapped(Vector3(0.01, 0.01, 0.01))) + " aabb_size=" + str(ab.size.snapped(Vector3(0.01, 0.01, 0.01))))
+	_slog("[VEH] draw_calls_with_prop=" + str(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)))
+	# free camera proof shots
+	var cam := Camera3D.new()
+	cam.name = "VehProbeCam"
+	cam.fov = 52.0
+	cam.far = 200.0
+	env_3d.add_child(cam)
+	cam.make_current()
+	var p: Vector3 = v.global_position
+	# cameras stay INSIDE the arena (inner wall faces at x/z = +-12)
+	cam.look_at_from_position(Vector3(3.4, 2.9, 5.2), p + Vector3(0.0, 1.15, 0.0), Vector3.UP)
+	await get_tree().create_timer(0.4).timeout
+	await _smoke_shot("veh_probe_1")
+	cam.look_at_from_position(Vector3(6.6, 1.95, 4.2), p + Vector3(0.0, 1.15, 0.0), Vector3.UP)
+	await get_tree().create_timer(0.4).timeout
+	await _smoke_shot("veh_probe_2")
+	# player-vs-prop collision sanity: walk P1 into the vehicle box and confirm it stops
+	var p1: CharacterBody3D = p1_3d
+	if p1 != null:
+		var target: Vector3 = p + Vector3(0.0, 0.0, 0.0)
+		p1.global_position = p + Vector3(0.0, 0.0, -4.4)
+		for i in 90:
+			p1.velocity = (target - p1.global_position).normalized() * 5.0
+			p1.move_and_slide()
+			await get_tree().physics_frame
+		_slog("[VEH] collide p1_z_rel=" + str(snappedf(p1.global_position.z - p.z, 0.01)) + " blocked=" + str(p1.global_position.z - p.z < -1.0))
+	_slog("[VEH] DONE")
+	_dump_smoke()
+	get_tree().quit()
+
+
+func _run_glue_throw_probe() -> void:
+	await get_tree().create_timer(0.2).timeout
+	_start_game()
+	await get_tree().create_timer(0.6).timeout
+	if GameManager.timer:
+		GameManager.timer.stop()
+	var wt = GameManager.get("_warning_timer")
+	if wt:
+		wt.stop()
+	var p1 = p1_3d
+	var p2 = p2_3d
+	var cam = env_3d.get_node_or_null("Camera3D")
+	if p1 == null or p2 == null or cam == null:
+		_slog("[GTHROW] FAIL no bodies")
+		get_tree().quit()
+		return
+	var ctrl = p2.get("ai_controller")
+	if ctrl:
+		ctrl.set_process(false)
+		ctrl.set_physics_process(false)
+	for g in get_tree().get_nodes_in_group("glue_walls_3d"):
+		if is_instance_valid(g):
+			g.call("shatter")
+	p1.global_position = Vector3(0.0, 0.05, -11.0)
+	p2.global_position = Vector3(0.0, 0.05, -5.5)
+	p1.velocity = Vector3.ZERO
+	p2.velocity = Vector3.ZERO
+	if cam.get("target") != p2:
+		cam.call("cycle_target")
+	await get_tree().create_timer(0.3).timeout
+	cam.set("_yaw", 0.0)
+	cam.set("_pitch", -0.80)
+	var key_ev := func(code: int, down: bool):
+		var ev := InputEventKey.new()
+		ev.physical_keycode = code
+		ev.pressed = down
+		Input.parse_input_event(ev)
+	# 1) hold F5: live hologram preview, pitch down -> close
+	key_ev.call(KEY_F5, true)
+	await get_tree().create_timer(0.20).timeout
+	var prev: Node3D = p2.get("_glue_preview")
+	var pnear: Vector3 = prev.global_position
+	var near_dist: float = p2.global_position.distance_to(pnear)
+	var vis_near: bool = prev.visible
+	if DisplayServer.get_name() != "headless":
+		await _smoke_shot("_gluepreview_1_close")
+	# 2) pitch up -> preview moves further, yaw follows camera
+	cam.set("_pitch", 0.25)
+	await get_tree().create_timer(0.15).timeout
+	var pfar: Vector3 = prev.global_position
+	var far_dist: float = p2.global_position.distance_to(pfar)
+	var yaw_err: float = absf(wrapf(prev.rotation.y - (float(cam.call("get_yaw")) + PI), -PI, PI))
+	if DisplayServer.get_name() != "headless":
+		await _smoke_shot("_gluepreview_2_far")
+	_slog("[GTHROW] preview vis=%s near=%.2f far=%.2f yaw_err=%.3f y=%.2f" % [str(vis_near), near_dist, far_dist, yaw_err, pfar.y])
+	# 3) release F5 -> fast grenade arc -> wall at the locked spot
+	key_ev.call(KEY_F5, false)
+	await get_tree().create_timer(0.06).timeout
+	var in_flight: bool = bool(p2.get("_glue_throwing"))
+	var hidden_after_release: bool = not prev.visible
+	if DisplayServer.get_name() != "headless":
+		await _smoke_shot("_gluegrenade")
+	await get_tree().create_timer(0.35).timeout
+	var ws: Array = get_tree().get_nodes_in_group("glue_walls_3d")
+	var wall_err: float = 999.0
+	var dyaw: float = 999.0
+	if ws.size() > 0:
+		wall_err = (ws[0] as Node3D).global_position.distance_to(pfar)
+		dyaw = absf((ws[0] as Node3D).rotation.y - prev.rotation.y)
+	_slog("[GTHROW] landed in_flight=%s preview_hidden=%s err=%.3f dyaw=%.3f walls=%d" % [str(in_flight), str(hidden_after_release), wall_err, dyaw, ws.size()])
+	# 4) cancel: hold F5 then use another Blue ability -> no wall on release
+	p2.set("_glue_cd", 0.0)
+	key_ev.call(KEY_F5, true)
+	await get_tree().create_timer(0.12).timeout
+	key_ev.call(KEY_KP_1, true)
+	await get_tree().create_timer(0.12).timeout
+	var cancel_hidden: bool = not prev.visible
+	key_ev.call(KEY_KP_1, false)
+	key_ev.call(KEY_F5, false)
+	await get_tree().create_timer(0.30).timeout
+	var after_cancel: int = get_tree().get_nodes_in_group("glue_walls_3d").size()
+	_slog("[GTHROW] cancel preview_hidden=%s walls=%d (expect %d)" % [str(cancel_hidden), after_cancel, ws.size()])
+	# 5) F6 Smart Throw: one tap on F5 deploys instantly, no preview
+	key_ev.call(KEY_F6, true)
+	await get_tree().create_timer(0.10).timeout
+	key_ev.call(KEY_F6, false)
+	var smart: bool = bool(p2.get("glue_smart_throw"))
+	p2.set("_glue_cd", 0.0)
+	key_ev.call(KEY_F5, true)
+	await get_tree().create_timer(0.12).timeout
+	var smart_walls: int = get_tree().get_nodes_in_group("glue_walls_3d").size()
+	var smart_preview: bool = prev.visible
+	key_ev.call(KEY_F5, false)
+	await get_tree().create_timer(0.12).timeout
+	_slog("[GTHROW] smart=%s walls %d->%d preview_visible=%s" % [str(smart), after_cancel, smart_walls, str(smart_preview)])
+	_slog("[GTHROW] DONE")
+	get_tree().quit()

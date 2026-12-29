@@ -55,6 +55,12 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	var __pt := Time.get_ticks_usec()
+	_process_prof(delta)
+	GameManager.prof_add("hud", __pt)
+
+
+func _process_prof(delta: float) -> void:
 	if _flash_t > 0.0 and flash:
 		_flash_t -= delta
 		var a: float = clampf(_flash_t / flash_duration, 0.0, 1.0) * flash_peak_alpha
@@ -107,8 +113,9 @@ func _on_health_changed(player_id: int, current: float, maximum: float) -> void:
 
 func _on_mode_changed(is_3d_mode: bool) -> void:
 	if mode_label:
-		mode_label.text = "STATE A - 3D  (Red Soldier ARMED)" if is_3d_mode \
-			else "STATE B - 2D  (Blue Assassin ARMED)"
+		mode_label.text = "STATE A - 3D  (Iron Man ARMED)" if is_3d_mode \
+			else "STATE B - 2D  (Blue ARMED — AEGIS Kit)"
+		mode_label.text += "  |  " + GameManager.get_map_name()
 	_do_flash(RED_CUE if is_3d_mode else BLUE_CUE)
 
 
@@ -209,20 +216,22 @@ func _show_rematch_modal(winner_id: int) -> void:
 
 	if _rematch_title_lbl:
 		if winner_id == 1:
-			_rematch_title_lbl.text = "🔴 RED SOLDIER WINS!"
+			_rematch_title_lbl.text = "🔴 IRON MAN WINS!"
 			_rematch_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.25, 0.2))
 		else:
-			_rematch_title_lbl.text = "🔵 BLUE ASSASSIN WINS!"
+			_rematch_title_lbl.text = "🔵 BLUE IRON MAN WINS!" if (GameManager and GameManager.is_3d_mode) else "🔵 BLUE ASSASSIN WINS!"
 			_rematch_title_lbl.add_theme_color_override("font_color", Color(0.25, 0.6, 1.0))
 
 	_rematch_modal.visible = true
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	# Shift + ? (which is Shift + /) to toggle help
+	# AEGIS manual: H toggles the controls help (Shift + ? still works). M mutes game sound.
 	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_SLASH and event.shift_pressed:
+		if event.keycode == KEY_H or (event.keycode == KEY_SLASH and event.shift_pressed):
 			toggle_help()
+		elif event.keycode == KEY_M:
+			AudioServer.set_bus_mute(0, not AudioServer.is_bus_mute(0))
 
 
 func toggle_help() -> void:

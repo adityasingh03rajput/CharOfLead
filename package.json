@@ -4,9 +4,9 @@
   "description": "Cloud WebSocket Relay Server for DiWall Multiplayer",
   "main": "server/relay_server.js",
   "scripts": {
-    "start": "node server/relay_server.js"
+	"start": "node server/relay_server.js"
   },
   "dependencies": {
-    "ws": "^8.16.0"
+	"ws": "^8.16.0"
   }
 }

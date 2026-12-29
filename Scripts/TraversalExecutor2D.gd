@@ -28,6 +28,15 @@ func is_active() -> bool:
 	return not _current_edge.is_empty()
 
 
+## Abort the running macro immediately. Needed whenever the direct path became
+## clear or the body is stuck: without this the executor keeps is_active() ==
+## true and the exclusive lockout in AIController._tick_2d freezes the brain.
+func cancel() -> void:
+	_current_edge = {}
+	_timer = 0.0
+	_phase = Phase.IMPULSE
+
+
 func tick(delta: float, body: CharacterBody2D, current_pos: Vector2) -> Dictionary:
 	var result := {
 		"move": Vector2.ZERO,

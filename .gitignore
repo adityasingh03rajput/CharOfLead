@@ -22,3 +22,17 @@ anim_out*.txt
 # OS / Editor Specific
 .DS_Store
 Thumbs.db
+
+# Local dev scratch, demos & debug artifacts
+scratch/
+tps-demo/
+__pycache__/
+__up_*.b64
+_*.zip
+_*.py
+_*.txt
+_*.jpg
+_smoke_result.txt
+Scripts/_pre_*_backup/
+Scripts/*.bak_*
+mobchar/

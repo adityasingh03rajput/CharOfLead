@@ -12,9 +12,13 @@ extends RefCounted
 
 const SWITCH_THRESHOLD: float = 18.0   # minimum score improvement needed to switch nodes
 const WALL_BOXES: Array[Rect2] = [
-	Rect2(Vector2(-310.0, -115.0), Vector2(335.0, 30.0)), # Top Shelf Wall Box
-	Rect2(Vector2(-15.0, -120.0), Vector2(30.0, 240.0)),  # Central Vertical Wall Box
-	Rect2(Vector2(-25.0, 85.0), Vector2(335.0, 30.0))     # Lower Shelf Wall Box
+	Rect2(Vector2(-256.0, -144.0), Vector2(256.0, 32.0)),  # Wall A
+	Rect2(Vector2(-16.0, -144.0), Vector2(32.0, 288.0)),   # Wall B
+	Rect2(Vector2(0.0, 112.0), Vector2(256.0, 32.0)),      # Wall C
+	Rect2(Vector2(-416.0, -416.0), Vector2(832.0, 32.0)),  # Outer north
+	Rect2(Vector2(-416.0, 384.0), Vector2(832.0, 32.0)),   # Outer south
+	Rect2(Vector2(-416.0, -384.0), Vector2(32.0, 768.0)),  # Outer west
+	Rect2(Vector2(384.0, -384.0), Vector2(32.0, 768.0))    # Outer east
 ]
 
 ## goal_type mirrors GOAPPlanner2D.GoalType values (0=ELIMINATE, 1=GAIN_LOS, 2=FLANK, 3=UNSTICK, 4=TARGET_DEAD)

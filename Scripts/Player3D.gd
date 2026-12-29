@@ -15,6 +15,15 @@ const _FootScript   = preload("res://Scripts/FootIK.gd")
 const _SecScript    = preload("res://Scripts/SecondaryMotion.gd")
 const _AudioScript  = preload("res://Scripts/AudioController.gd")
 const _CosScript    = preload("res://Scripts/CosmeticSystem.gd")
+const _ShieldScript  = preload("res://Scripts/AegisShield.gd")
+const _AntScript     = preload("res://Scripts/AntManPowers.gd")
+const _GlueScript    = preload("res://Scripts/GlueWall.gd")
+const GLUE_COOLDOWN   := 1.0   # Free Fire-style: short throw delay - the 3-wall cap is the real limit
+const GLUE_MAX_WALLS  := 3
+const GLUE_PLACE_DIST := 3.2   # the wall pops up this far in FRONT of Blue, facing his view
+const GLUE_MIN_DIST   := 1.5   # preview: camera pitched down -> right at Blue's feet
+const GLUE_MAX_DIST   := 6.0   # preview: camera pitched up -> max throw range
+const GLUE_THROW_TIME := 0.20  # quick grenade arc from hand to the locked preview spot
 
 # Weapon indices — mirrors WeaponFactory.Weapon enum
 const WPN_PISTOL  = 0
@@ -45,10 +54,28 @@ var _has_won:       bool  = false
 var _is_prone:      bool  = false
 var _melee_t:       float = 0.0
 var _visual_yaw:    float = 0.0
+# Latched camera basis for human P2 while the camera auto-chases Blue: the heading
+# is captured when the numpad direction changes so the follow cannot curve his path.
+var _cam_ref_on:     bool = false
+var _cam_ref_yaw:    float = 0.0
+var _cam_ref_dir:    Vector2 = Vector2.ZERO
+var _cam_ref_serial: int = -1
 var _coyote_timer:  float = 0.0
 var _jump_buffer:   float = 0.0
 var _on_floor_last: bool  = false
 var _last_health:   float = 100.0
+var glue_t:         float = 0.0   # > 0 while standing in Blue's Glue Wall (speed cut)
+var _glue_cd:       float = 0.0
+var glue_smart_throw: bool = false   # F6 toggle: one-tap instant deploy (FF Smart Throw)
+var _glue_preview: Node3D = null
+var _glue_previewing: bool = false
+var _glue_target_pos: Vector3 = Vector3.ZERO
+var _glue_target_yaw: float = 0.0
+var _glue_grenade: Node3D = null
+var _glue_hand_grenade: MeshInstance3D = null
+var _glue_throwing: bool = false
+var _glue_held: bool = false
+var _f6_prev: bool = false
 
 
 func reset_state(spawn_pos: Vector3) -> void:
@@ -57,7 +84,29 @@ func reset_state(spawn_pos: Vector3) -> void:
 	_is_prone = false
 	_melee_t = 0.0
 	_last_health = 100.0
+	_flying = false
+	_boosting = false
+	_flight_t = 0.0
+	_r_prev = false
+	_implant_cd = 0.0
+	glue_t = 0.0
+	_glue_cd = 0.0
+	_cancel_glue_preview()
+	_glue_held = false
+	_glue_throwing = false
+	if _glue_grenade != null and is_instance_valid(_glue_grenade):
+		_glue_grenade.queue_free()
+	_glue_grenade = null
+	if _glue_hand_grenade != null and is_instance_valid(_glue_hand_grenade):
+		_glue_hand_grenade.visible = false
+	_f6_prev = Input.is_physical_key_pressed(KEY_F6)
+	_atk_prev.clear()
+	_ant_prev.clear()
+	_l_prev = false
+	_f5_prev = false
 	set_physics_process(true)
+	if _ant and is_instance_valid(_ant) and _ant.has_method("reset_state"):
+		_ant.call("reset_state")
 
 	if _rig():
 		_rig().rotation = Vector3.ZERO
@@ -73,6 +122,10 @@ func reset_state(spawn_pos: Vector3) -> void:
 	velocity = Vector3.ZERO
 	if _weapon and _weapon.has_method("set_weapon"):
 		_weapon.call("set_weapon", 0)
+	if _weapon and _weapon.has_method("clear_all"):
+		_weapon.call("clear_all")
+	if _shield and is_instance_valid(_shield) and _shield.has_method("reset_state"):
+		_shield.call("reset_state")
 
 # ── Body-Hopping (P2) ─────────────────────────────────────────────────────────
 var is_idle_clone: bool = false
@@ -101,6 +154,69 @@ var _foot_ik:   Node3D
 var _secondary: Node3D
 var _audio:     Node3D
 var _cosmetic:  Node3D
+var _suit:      Node3D
+var _shield:    Node3D
+var _ant:       Node3D
+
+# AEGIS attack-key edge tracking (P1) and shield-key edges (P2)
+var _atk_prev: Dictionary = {}
+var _ant_prev: Dictionary = {}
+var _l_prev:   bool = false
+var _f5_prev:  bool = false
+
+# ── Iron Man flight (Player 1) ────────────────────────────────────────────────
+const FLY_SPEED        := 9.0
+const FLY_BOOST_SPEED  := 20.0
+const FLY_ACCEL        := 26.0
+const FLY_DRAG         := 7.0
+const FLY_RISE         := 7.5
+const FLY_SINK         := 7.0
+const FLY_VERT_ACCEL   := 24.0
+const FLY_MAX_ALTITUDE := 42.0
+const FLY_LAUNCH_KICK  := 9.5
+var _is_iron_man: bool = false
+var _flying:      bool = false
+var _boosting:    bool = false
+var _flight_t:    float = 0.0
+var _r_prev:      bool = false
+
+# ── AEGIS air maneuvers (P1, in flight) — ported from AEGIS aero.js / stunts.js ──
+#   V ............... front flip (somersault); on foot it launches into flight
+#   A / D + V ....... corkscrew (barrel roll that shifts the flight path sideways)
+#   U ............... vertical loop (full circle, levels out)
+#   Z ............... reversal (180° turn, 1 s lockout shared with dash)
+#   B ............... air dash (0.29 s burst)
+#   Alt (hold) ...... drift (air brake / slidey banked turns)
+const AERO_DASH_SPEED  := 52.0
+const AERO_FLIP_LIFT   := 5.0
+const AERO_CORK_SIDE   := 3.5
+const AERO_CORK_WAVE   := 0.36
+const AERO_CORK_LIFT   := 0.7
+const AERO_REV_LIFT    := 7.5
+var _lean_x:      float   = 0.0
+var _roll_z:      float   = 0.0
+var _mv_mode:     String  = ""
+var _mv_t:        float   = 0.0
+var _mv_span:     float   = 0.0
+var _mv_side:     int     = 1
+var _mv_radius:   float   = 0.0
+var _mv_travel:   float   = 0.0
+var _mv_axis:     Vector3 = Vector3.ZERO
+var _mv_right:    Vector3 = Vector3.ZERO
+var _mv_dash:     Vector3 = Vector3.ZERO
+var _mv_a:        float   = 0.0
+var _mv_delay:    float   = 0.0
+var _mv_ang:      float   = 0.0
+var _mv_drift:    float   = 0.0
+var _mv_pitch:    float   = 0.0
+var _mv_roll:     float   = 0.0
+var _mv_v_prev:   bool    = false
+var _mv_u_prev:   bool    = false
+var _mv_z_prev:   bool    = false
+var _mv_b_prev:   bool    = false
+
+# Body-hop clone planting (P2 in 3D) cooldown.
+var _implant_cd:  float = 0.0
 
 
 func _ready() -> void:
@@ -110,14 +226,32 @@ func _ready() -> void:
 	data.team_color = Color(0.85, 0.15, 0.15) if player_id == 1 else Color(0.2, 0.4, 0.95)
 	data.player_id  = player_id
 	data.is_hunter  = is_hunter
+	_is_iron_man = (player_id == 1)
+	# Both 3D fighters wear Iron Man armour: P1 hot-rod red/gold, P2 the blue/steel
+	# "Blue Iron Man" suit. `_is_iron_man` stays P1-only (it gates the repulsor flight).
+	data.is_iron_man = true
+	data.suit_palette = 0 if player_id == 1 else 1
 
 	_weapon = _WpnScript.new()
 	_weapon.call("init", self, player_id)
 	add_child(_weapon)
 
+	# P2 gets the AEGIS defensive / shield kit (Aegis Field, Guard/Parry, Evade).
+	if player_id == 2 and not is_idle_clone:
+		_shield = _ShieldScript.new()
+		_shield.name = "AegisShield"
+		add_child(_shield)
+		_shield.call("init", self)
+		# P2 also carries the ANT-MAN Pym Particle kit in 3D (shrink / giant / punch / stomp).
+		_ant = _AntScript.new()
+		_ant.name = "AntManPowers"
+		add_child(_ant)
+		_ant.call("init", self)
+
 	_skeleton = _SkelScript.new()
 	add_child(_skeleton)
 	_skeleton.call("build", data, _weapon if is_hunter else null)
+	_suit = _skeleton.get("suit") as Node3D
 
 	_walk = _WalkScript.new()
 	add_child(_walk)
@@ -209,24 +343,132 @@ func _rig() -> Node3D:
 	return null
 
 
+## Ant-Man: base visual scale for the rig (1.0 = normal, 0.24 = tiny, 2.7 = giant).
+func _size_vec() -> Vector3:
+	if _ant and is_instance_valid(_ant):
+		return Vector3.ONE * float(_ant.call("visual_scale"))
+	return Vector3.ONE
+
+
+func _size_jump_mult() -> float:
+	if _ant and is_instance_valid(_ant):
+		return float(_ant.call("jump_mult"))
+	return 1.0
+
+
+## AEGIS camera uses this as the chest-pivot height so shrinking / growing keeps
+## the view locked to the body instead of staring over the tiny or giant head.
+func body_eye_height() -> float:
+	return 1.34 * float(_size_vec().x)
+
+
+## Blue body-hop lands in an idle clone shell that was built without the P2 kits.
+## Give the new body its shield + Ant-Man powers so hopping never drops them.
+func _ensure_p2_kits() -> void:
+	if player_id != 2 or is_idle_clone:
+		return
+	if _shield == null or not is_instance_valid(_shield):
+		_shield = _ShieldScript.new()
+		_shield.name = "AegisShield"
+		add_child(_shield)
+		_shield.call("init", self)
+	if _ant == null or not is_instance_valid(_ant):
+		_ant = _AntScript.new()
+		_ant.name = "AntManPowers"
+		add_child(_ant)
+		_ant.call("init", self)
+
+
 # ====================================================================
 # PHYSICS / INPUT
 # ====================================================================
 func _physics_process(delta: float) -> void:
+	var __pt := Time.get_ticks_usec()
+	_physics_process_prof(delta)
+	GameManager.prof_add("p3d", __pt)
+
+
+func _physics_process_prof(delta: float) -> void:
 	if NetworkManager.is_online and not is_multiplayer_authority():
 		_remote_anim(delta)
 		return
 
 	if _weapon and is_instance_valid(_weapon):
 		_weapon.call("tick", delta)
+	if _shield and is_instance_valid(_shield):
+		_shield.call("tick", delta)
+		if not _is_dead and ai_controller == null and GameManager and not GameManager.is_armed(2) and not bool(_shield.get("manual_controls")):
+			# AEGIS shield keys (3D) — P1 (Iron Man): K guard / L dodge (S + L back roll) / 5 Aegis Field
+			#                              P2 (Blue): KP_DIVIDE guard / KP_MULTIPLY dodge (KP 5 + roll) / KP_SUBTRACT field
+			var k_guard: int = KEY_K if _input_pid == 1 else KEY_KP_DIVIDE
+			var k_dodge: int = KEY_L if _input_pid == 1 else KEY_KP_MULTIPLY
+			var k_field: int = KEY_5 if _input_pid == 1 else KEY_KP_SUBTRACT
+			var k_down: bool = Input.is_physical_key_pressed(k_guard)
+			_shield.call("set_guard", k_down)
+			var l_down: bool = Input.is_physical_key_pressed(k_dodge)
+			if l_down and not _l_prev:
+				_shield.call("try_dodge", Input.is_physical_key_pressed(KEY_S) if _input_pid == 1 else Input.is_physical_key_pressed(KEY_KP_5))
+			_l_prev = l_down
+			var f5_down: bool = Input.is_physical_key_pressed(k_field)
+			if f5_down and not _f5_prev:
+				_shield.call("try_field")
+			_f5_prev = f5_down
+	if _ant and is_instance_valid(_ant):
+		_ant.call("tick", delta)
+		if player_id == 2 and not _is_dead and ai_controller == null and GameManager and GameManager.is_3d_mode \
+				and not GameManager.is_armed(2) and not bool(_ant.get("manual_controls")):
+			# Ant-Man controls (P2 / Blue ONLY, 3D): KP 7 shrink toggle, KP 9 giant toggle, KP 0 Pym Stomp.
+			# . / KP 3 (melee_pressed below) is the embiggened punch. P1's keys are never read here.
+			var ra: bool = Input.is_physical_key_pressed(KEY_KP_7)
+			if ra and not bool(_ant_prev.get("r", false)):
+				_ant.call("toggle_shrink")
+			_ant_prev["r"] = ra
+			var ta: bool = Input.is_physical_key_pressed(KEY_KP_9)
+			if ta and not bool(_ant_prev.get("t", false)):
+				_ant.call("toggle_giant")
+			_ant_prev["t"] = ta
+			var ga: bool = Input.is_physical_key_pressed(KEY_KP_0)
+			if ga and not bool(_ant_prev.get("g", false)):
+				_ant.call("try_stomp")
+			_ant_prev["g"] = ga
+			_update_glue_input()
 	if _melee_t > 0.0: _melee_t -= delta
+	if _implant_cd > 0.0: _implant_cd -= delta
+	if glue_t > 0.0: glue_t = maxf(glue_t - delta, 0.0)
+	if _glue_cd > 0.0: _glue_cd -= delta
 
 	var on_floor := is_on_floor()
+	var ai_inp: Dictionary = {}
+	if ai_controller != null and is_instance_valid(ai_controller) and ai_controller.has_method("get_virtual_input_3d"):
+		ai_inp = ai_controller.call("get_virtual_input_3d")
+	var is_ai: bool = not ai_inp.is_empty()
+	var ai_oneshot: bool = false
+
+	# ── Iron Man: repulsor flight toggle (AEGIS: human F / AI fighter command) ───────
+	if _is_iron_man and not _is_dead and not _has_won:
+		if is_ai:
+			if bool(ai_inp.get("fly", false)):
+				_set_flying(not _flying, on_floor)
+				ai_oneshot = true
+		else:
+			var r_down: bool = Input.is_physical_key_pressed(KEY_F)
+			if r_down and not _r_prev:
+				_set_flying(not _flying, on_floor)
+			_r_prev = r_down
+	if _flying:
+		_flight_t += delta
+
+	# ── Ant-Man AI command channel (P2 defender brain) ───────────────────────
+	if _ant and is_instance_valid(_ant) and is_ai and not _is_dead and not _has_won:
+		var ai_ant: String = String(ai_inp.get("ant", ""))
+		if ai_ant != "":
+			_ant.call("command", ai_ant)
+			ai_oneshot = true
 
 	# ── Body-Hop selector (P2) ────────────────────────────────────────────────
 	if player_id == 2 and not is_idle_clone and not _is_dead \
 			and GameManager and not GameManager.is_armed(2):
-		if Input.is_physical_key_pressed(KEY_Q):
+		if Input.is_physical_key_pressed(KEY_KP_ADD):
 			if _selector_ui and not _selector_ui.visible:
 				_selector_ui.visible = true
 				Engine.time_scale = 0.1
@@ -268,73 +510,120 @@ func _physics_process(delta: float) -> void:
 	elif _jump_buffer > 0.0:
 		_jump_buffer -= delta
 
-	if not on_floor:
+	if not on_floor and not _flying:
 		velocity.y = maxf(velocity.y - gravity * delta, -40.0)
 
 	# ── Jump ──────────────────────────────────────────────────────────────────
-	if _jump_buffer > 0.0 and _coyote_timer > 0.0 and not _has_won:
-		velocity.y    = jump_velocity
+	if _jump_buffer > 0.0 and _coyote_timer > 0.0 and not _has_won and not _flying:
+		velocity.y    = jump_velocity * _size_jump_mult()
 		_jump_buffer  = 0.0
 		_coyote_timer = 0.0
-		if _rig(): _rig().scale = Vector3(0.82, 1.25, 0.82)
+		if _rig(): _rig().scale = _size_vec() * Vector3(0.82, 1.25, 0.82)
 
 	# ── Landing squash ────────────────────────────────────────────────────────
 	if not _on_floor_last and on_floor:
-		if _rig(): _rig().scale = Vector3(1.18, 0.78, 1.18)
+		if _rig(): _rig().scale = _size_vec() * Vector3(1.18, 0.78, 1.18)
 	if _rig():
-		_rig().scale = _rig().scale.lerp(Vector3.ONE, 12.0 * delta)
+		_rig().scale = _rig().scale.lerp(_size_vec(), 12.0 * delta)
 	_on_floor_last = on_floor
 
 	# ── Input ─────────────────────────────────────────────────────────────────
 	var is_running   := _get_run_input()
+	if is_ai:
+		is_running = bool(ai_inp.get("boost", false))
 	var is_crouching := _get_crouch_input()
-	_is_prone = Input.is_key_pressed(KEY_Z)
+	_is_prone = Input.is_physical_key_pressed(KEY_BRACKETRIGHT) if _input_pid == 1 else Input.is_physical_key_pressed(KEY_KP_PERIOD)
 
 	# Weapon switching (P1 hunter)
-	if is_hunter and GameManager and GameManager.is_armed(player_id) and not _has_won and not _is_dead:
-		var q := Input.is_physical_key_pressed(KEY_Q)
-		if Input.is_physical_key_pressed(KEY_1) and not q: _weapon.call("set_weapon", WPN_PISTOL)
-		if Input.is_physical_key_pressed(KEY_2) and not q: _weapon.call("set_weapon", WPN_RIFLE)
-		if Input.is_physical_key_pressed(KEY_3) and not q: _weapon.call("set_weapon", WPN_SHOTGUN)
-		if Input.is_physical_key_pressed(KEY_4) and not q: _weapon.call("set_weapon", WPN_BOMB)
+	# ── Iron Man AEGIS attack kit (P1, armed in 3D) ───────────────────────────
+	if is_hunter and GameManager and GameManager.is_armed(player_id) and not _has_won \
+			and GameManager.is_3d_mode \
+			and not _is_dead and not _is_prone and _weapon and is_instance_valid(_weapon):
+		if is_ai:
+			# The AI fighter drives the same controls the human uses (held LMB /
+			# RMB / flame + one-shot special press), so the full arsenal works.
+			var ai_press: String = String(ai_inp.get("press", ""))
+			_weapon.call("set_controls",
+				bool(ai_inp.get("lmb", false)),
+				bool(ai_inp.get("rmb", false)),
+				bool(ai_inp.get("flame", false)), ai_press)
+			if ai_press != "":
+				ai_oneshot = true
+		else:
+			var press := ""
+			# P2 holds KP_ADD to pick a body-hop number: the number row is then Blue's, never a P1 trigger.
+			var hop_mod: bool = Input.is_physical_key_pressed(KEY_KP_ADD)
+			for pair in [[KEY_1, "chest"], [KEY_2, "salvo"], [KEY_4, "sweep"],
+					[KEY_Q, "shock"], [KEY_X, "fracture"], [KEY_E, "slam"], [KEY_T, "bomb"]]:
+				var kc: int = int(pair[0])
+				var down: bool = Input.is_physical_key_pressed(kc) and not hop_mod
+				if down and not bool(_atk_prev.get(kc, false)):
+					press = String(pair[1])
+				_atk_prev[kc] = down
+			if not bool(_weapon.get("manual_controls")):
+				_weapon.call("set_controls",
+					Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT),
+					Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT),
+					Input.is_physical_key_pressed(KEY_3), press)
+	else:
+		if _weapon and is_instance_valid(_weapon) and _weapon.has_method("clear_controls"):
+			_weapon.call("clear_controls")
 
 	# Melee
-	var melee_pressed := Input.is_physical_key_pressed(KEY_F) if _input_pid == 1 else (
+	var melee_pressed := Input.is_physical_key_pressed(KEY_J) if _input_pid == 1 else (
 		Input.is_action_just_pressed(_act_fire) or
-		Input.is_physical_key_pressed(KEY_ENTER) or
-		Input.is_physical_key_pressed(KEY_M))
+		Input.is_physical_key_pressed(KEY_KP_3))
+	if is_ai:
+		melee_pressed = bool(ai_inp.get("melee", false))
+		if melee_pressed:
+			ai_oneshot = true
 	if melee_pressed and _melee_t <= 0.0 and on_floor and not _is_dead and not _has_won:
 		_melee_t = 0.4
-		_weapon.call("do_melee", _rig())
+		if _ant and is_instance_valid(_ant) and GameManager and GameManager.is_3d_mode \
+				and not GameManager.is_armed(2):
+			# Blue's 3D melee is the Ant-Man embiggened punch (size-scaled).
+			_ant.call("try_punch", bool(ai_inp.get("upper", false)))
+		else:
+			_weapon.call("do_melee", _rig(), bool(ai_inp.get("upper", false)))
 
 	# Speed
 	var top_speed: float
-	if _is_prone:      top_speed = walk_speed * 0.2
+	_boosting = _flying and is_running
+	if _flying:        top_speed = FLY_BOOST_SPEED if is_running else FLY_SPEED
+	elif _is_prone:    top_speed = walk_speed * 0.2
 	elif is_crouching: top_speed = walk_speed * 0.45
 	elif is_running:   top_speed = run_speed
 	else:              top_speed = walk_speed
+	if _ant and is_instance_valid(_ant):
+		top_speed *= float(_ant.call("move_mult"))
+		if glue_t > 0.0:
+			top_speed *= 0.30
+			_boosting = false
 
 	# ── Camera-relative movement ──────────────────────────────────────────────
 	var input_dir := Input.get_vector(_act_left, _act_right, _act_up, _act_down)
 	var ai_fire := false
-	var is_ai := false
 	var ai_yaw := 0.0
-	if ai_controller and is_instance_valid(ai_controller) and ai_controller.has_method("get_virtual_input_3d"):
-		var ai_inp: Dictionary = ai_controller.call("get_virtual_input_3d")
-		is_ai = true
+	if is_ai:
 		input_dir = ai_inp.get("move", Vector2.ZERO)
-		ai_fire = ai_inp.get("fire", false)
+		ai_fire = bool(ai_inp.get("fire", false))
 		ai_yaw = float(ai_inp.get("cam_yaw", 0.0))
-		if ai_inp.has("weapon") and _weapon and is_instance_valid(_weapon):
+		if int(ai_inp.get("weapon", -1)) >= 0 and _weapon and is_instance_valid(_weapon):
 			_weapon.call("set_weapon", int(ai_inp["weapon"]))
 		if ai_inp.get("jump", false) and on_floor:
-			velocity.y = jump_velocity
+			velocity.y = jump_velocity * _size_jump_mult()
+		if ai_oneshot:
+			ai_controller.call("ack_oneshot_3d")
+			ai_oneshot = false
 		var clone_pos = ai_inp.get("implant_clone", null)
 		var hop_num := int(ai_inp.get("body_hop", 0))
-		if clone_pos != null or hop_num > 0:
+		var glue_pos = ai_inp.get("glue_wall", null)
+		if clone_pos != null or hop_num > 0 or glue_pos != null:
 			ai_controller.call("ack_oneshot_3d")
 		if clone_pos != null:
 			_implant_clone(clone_pos)
+			if glue_pos != null:
+				plant_glue_wall_at(glue_pos)
 		if hop_num > 0:
 			_try_body_hop(hop_num)
 			if _is_dead or is_idle_clone:
@@ -349,7 +638,13 @@ func _physics_process(delta: float) -> void:
 		# The AI plans in world space. Routing its move vector through the local
 		# viewport camera would rotate its path by wherever the human is looking.
 		if input_dir != Vector2.ZERO:
-			target_vel = Vector3(input_dir.x, 0.0, input_dir.y).normalized() * top_speed
+			var mv3 := Vector3(input_dir.x, 0.0, input_dir.y)
+			if is_ai:
+				# AI steering is analog: the vector length scales the speed (patrol
+				# pace / strafe / orbit easing), unlike the human's digital keys.
+				target_vel = mv3.limit_length(1.0) * top_speed
+			else:
+				target_vel = mv3.normalized() * top_speed
 
 		var shoot_t_ai: float = float(_weapon.get("shoot_t")) if (_weapon and is_instance_valid(_weapon)) else 0.0
 		if ai_fire or shoot_t_ai > 0.0:
@@ -361,12 +656,34 @@ func _physics_process(delta: float) -> void:
 			_visual_yaw = lerp_angle(_visual_yaw, ty_ai, turn_speed * delta)
 			if _rig(): _rig().rotation.y = lerp_angle(_rig().rotation.y, _visual_yaw, 18.0 * delta)
 	elif not _has_won and cam:
-		var cf := -cam.global_transform.basis.z
-		var cr :=  cam.global_transform.basis.x
-		cf.y = 0.0
-		if cf.length_squared() < 0.001: cf = cam.global_transform.basis.y; cf.y = 0.0
-		cf = cf.normalized()
-		cr.y = 0.0; cr = cr.normalized()
+		var cf: Vector3
+		var cr: Vector3
+		var follow_cam: bool = cam.has_method("is_auto_following") and bool(cam.call("is_auto_following"))
+		if follow_cam and input_dir != Vector2.ZERO:
+			# The camera is chasing Blue's facing (numpad control): steer from a basis
+			# latched when the numpad direction changed, so a held key keeps a straight
+			# line while the camera swings in behind it.
+			var ser: int = int(cam.get("manual_yaw_serial")) if cam.get("manual_yaw_serial") != null else 0
+			var ndir: Vector2 = input_dir.normalized()
+			if not _cam_ref_on or _cam_ref_serial != ser or _cam_ref_dir.dot(ndir) < 0.995:
+				var cf0: Vector3 = -cam.global_transform.basis.z
+				cf0.y = 0.0
+				if cf0.length_squared() < 0.001: cf0 = Vector3(0.0, 0.0, -1.0)
+				cf0 = cf0.normalized()
+				_cam_ref_yaw = atan2(-cf0.x, -cf0.z)
+				_cam_ref_dir = ndir
+				_cam_ref_serial = ser
+				_cam_ref_on = true
+			cf = Vector3(-sin(_cam_ref_yaw), 0.0, -cos(_cam_ref_yaw))
+			cr = Vector3(cos(_cam_ref_yaw), 0.0, -sin(_cam_ref_yaw))
+		else:
+			_cam_ref_on = false
+			cf = -cam.global_transform.basis.z
+			cr =  cam.global_transform.basis.x
+			cf.y = 0.0
+			if cf.length_squared() < 0.001: cf = cam.global_transform.basis.y; cf.y = 0.0
+			cf = cf.normalized()
+			cr.y = 0.0; cr = cr.normalized()
 
 		var is_aiming := (GameManager and GameManager.is_armed(player_id) and (
 			Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or
@@ -386,14 +703,32 @@ func _physics_process(delta: float) -> void:
 			if _rig(): _rig().rotation.y = lerp_angle(_rig().rotation.y, _visual_yaw, 18.0 * delta)
 
 	# ── Acceleration ──────────────────────────────────────────────────────────
-	var accel := ACCEL_GROUND if on_floor else ACCEL_AIR
-	var decel := DECEL_GROUND if on_floor else DECEL_AIR
-	if target_vel.length_squared() > 0.01:
-		velocity.x = move_toward(velocity.x, target_vel.x, accel * delta * top_speed)
-		velocity.z = move_toward(velocity.z, target_vel.z, accel * delta * top_speed)
+	if _flying:
+		# Iron Man repulsor flight: crisp air control, light drag, Space = lift / climb, C or Left Ctrl = descend / land.
+		var f_accel: float = FLY_ACCEL if target_vel.length_squared() > 0.01 else FLY_DRAG
+		velocity.x = move_toward(velocity.x, target_vel.x, f_accel * delta)
+		velocity.z = move_toward(velocity.z, target_vel.z, f_accel * delta)
+		var vy_target: float = 0.0
+		if is_ai:
+			# AI fighter vertical intent (-1 sink … +1 rise) from the orbit altitude.
+			var rise_in: float = clampf(float(ai_inp.get("rise", 0.0)), -1.0, 1.0)
+			vy_target = rise_in * (FLY_RISE if rise_in > 0.0 else FLY_SINK)
+		else:
+			if Input.is_physical_key_pressed(KEY_SPACE): vy_target = FLY_RISE
+			if Input.is_physical_key_pressed(KEY_C) or Input.is_physical_key_pressed(KEY_CTRL): vy_target = -FLY_SINK
+		velocity.y = move_toward(velocity.y, vy_target, FLY_VERT_ACCEL * delta)
+		if _weapon and is_instance_valid(_weapon) and bool(_weapon.get("slam_diving")):
+			# AEGIS dive slam: vel.y = -62 until touchdown.
+			velocity.y = -62.0
 	else:
-		velocity.x = move_toward(velocity.x, 0.0, decel * delta * top_speed)
-		velocity.z = move_toward(velocity.z, 0.0, decel * delta * top_speed)
+		var accel := ACCEL_GROUND if on_floor else ACCEL_AIR
+		var decel := DECEL_GROUND if on_floor else DECEL_AIR
+		if target_vel.length_squared() > 0.01:
+			velocity.x = move_toward(velocity.x, target_vel.x, accel * delta * top_speed)
+			velocity.z = move_toward(velocity.z, target_vel.z, accel * delta * top_speed)
+		else:
+			velocity.x = move_toward(velocity.x, 0.0, decel * delta * top_speed)
+			velocity.z = move_toward(velocity.z, 0.0, decel * delta * top_speed)
 
 	# ── Anti-Head-Standing Physical Separation ─────────────────────────────
 	var other_pid := 2 if player_id == 1 else 1
@@ -406,21 +741,18 @@ func _physics_process(delta: float) -> void:
 				velocity.x += push_dir.x * 6.0
 				velocity.z += push_dir.y * 6.0
 
+	# ── AEGIS air maneuvers (P1 / Iron Man, human): V flip · A/D+V corkscrew · U loop · Z reversal · B dash · Alt drift ──
+	if _is_iron_man and not is_ai and not _is_dead and not _has_won:
+		_aero_update(delta, target_vel, on_floor)
+
 	# ── Firing ────────────────────────────────────────────────────────────────
-	if is_hunter and GameManager and GameManager.is_armed(player_id) \
-			and not _has_won and _melee_t <= 0.0 and not _is_prone and _weapon and is_instance_valid(_weapon):
-		var cur_wpn: int = int(_weapon.get("current_weapon")) if (_weapon and is_instance_valid(_weapon)) else WPN_PISTOL
-		var firing := ai_fire
-		if cur_wpn == WPN_RIFLE:
-			firing = firing or Input.is_action_pressed(_act_fire) or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
-		else:
-			firing = firing or Input.is_action_just_pressed(_act_fire) or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
-		if firing: _weapon.call("try_fire")
+	# Human triggers are consumed inside WeaponFactory.tick() via set_controls().
+	# The AI fighter uses the same controls (set above), so no extra trigger here.
 
 	# ── Locomotion + animation ────────────────────────────────────────────────
-	var moving  := input_dir != Vector2.ZERO
+	var moving  := input_dir != Vector2.ZERO and not _flying
 	var rig_yaw := (_rig().rotation.y if _rig() else 0.0)
-	if _walk: _walk.call("advance", delta, moving, is_running)
+	if _walk: _walk.call("advance", delta, moving, is_running and not _flying)
 
 	# 1) Build base target-pose dict
 	var tp = {}
@@ -447,6 +779,35 @@ func _physics_process(delta: float) -> void:
 
 	# Footstep audio
 	if _audio: _audio.call("update", delta, moving, is_running)
+
+	# ── Iron Man flight aftermath: landing, rig lean, thruster FX ──────────────
+	if _flying and on_floor and velocity.y <= 0.05 and _flight_t > 0.18 \
+			and not Input.is_physical_key_pressed(KEY_SPACE):
+		_flying = false
+		_boosting = false
+		if _rig(): _rig().scale = _size_vec() * Vector3(1.12, 0.86, 1.12)
+	if _is_iron_man and _rig():
+		var lean_target: float = 0.0
+		if _flying:
+			lean_target = -clampf(Vector2(velocity.x, velocity.z).length() * 0.03 + absf(velocity.y) * 0.012, 0.0, 0.42)
+			if _boosting: lean_target -= 0.16
+		_lean_x = lerp_angle(_lean_x, lean_target, 6.0 * delta)
+		_roll_z = lerp_angle(_roll_z, _mv_roll - _mv_drift * 0.42, minf(1.0, 14.0 * delta))
+		_rig().rotation = Vector3(_lean_x + _mv_pitch, _rig().rotation.y, _roll_z)
+	if _flying:
+		global_position.y = minf(global_position.y, FLY_MAX_ALTITUDE)
+	if _weapon and is_instance_valid(_weapon) and bool(_weapon.get("slam_diving")) \
+			and (is_on_floor() or global_position.y <= 0.05):
+		_weapon.call("slam_impact")
+	if _suit and is_instance_valid(_suit):
+		_suit.call("set_thrust", _flying, _boosting, Vector2(velocity.x, velocity.z).length())
+
+	# Dodge / back roll i-frame movement (P2 shield kit) drives velocity directly.
+	if _shield and is_instance_valid(_shield):
+		var dv: Vector3 = _shield.call("dodge_velocity")
+		if dv != Vector3.ZERO:
+			velocity.x = dv.x
+			velocity.z = dv.z
 
 	move_and_slide()
 
@@ -479,15 +840,147 @@ func _net_sync(pos: Vector3, vel: Vector3, vis_yaw: float) -> void:
 	if _rig(): _rig().rotation.y = vis_yaw
 
 
+# ====================================================================
+# AEGIS AIR MANEUVERS (P1 / Iron Man) — ported from AEGIS aero.js + stunts.js
+# ====================================================================
+func _aero_update(delta: float, dest: Vector3, on_floor: bool) -> void:
+	var v_key: bool = Input.is_physical_key_pressed(KEY_V)
+	var u_key: bool = Input.is_physical_key_pressed(KEY_U)
+	var z_key: bool = Input.is_physical_key_pressed(KEY_Z)
+	var b_key: bool = Input.is_physical_key_pressed(KEY_B)
+	var v_tap: bool = v_key and not _mv_v_prev
+	var u_tap: bool = u_key and not _mv_u_prev
+	var z_tap: bool = z_key and not _mv_z_prev
+	var b_tap: bool = b_key and not _mv_b_prev
+	_mv_v_prev = v_key
+	_mv_u_prev = u_key
+	_mv_z_prev = z_key
+	_mv_b_prev = b_key
+	_mv_delay = maxf(0.0, _mv_delay - delta)
+	if not _flying and _mv_mode != "flip":
+		_mv_mode = ""
+		_mv_pitch = 0.0
+		_mv_roll = 0.0
+		_mv_drift = 0.0
+	var side_in: int = 0
+	if Input.is_action_pressed(_act_left): side_in = -1
+	elif Input.is_action_pressed(_act_right): side_in = 1
+	var heading: Vector3 = Vector3(-sin(_visual_yaw), 0.0, -cos(_visual_yaw))
+	var right_v: Vector3 = Vector3(cos(_visual_yaw), 0.0, -sin(_visual_yaw))
+	var speed_xz: float = Vector2(velocity.x, velocity.z).length()
+	# ── start a maneuver ──────────────────────────────────────────────
+	if _mv_mode == "":
+		if v_tap:
+			if not _flying:
+				_set_flying(true, on_floor)
+			if side_in != 0:
+				_mv_mode = "cork"
+				_mv_side = side_in
+				_mv_travel = clampf(speed_xz, FLY_SPEED * 0.6, FLY_BOOST_SPEED)
+				_mv_span = 0.984
+				_mv_t = 0.0
+				_mv_a = 0.0
+				_mv_axis = heading
+				_mv_right = right_v
+			else:
+				_mv_mode = "flip"
+				_mv_span = 0.81
+				_mv_t = 0.0
+				if global_position.y < 1.6:
+					velocity.y = maxf(velocity.y, 5.0)
+		elif _flying and not on_floor and u_tap:
+			var rr: float = clampf(speed_xz * 0.371, 2.6, 6.4)
+			if global_position.y + rr * 2.0 <= FLY_MAX_ALTITUDE - 0.5:
+				_mv_radius = rr
+				_mv_mode = "loop"
+				_mv_span = 2.44
+				_mv_t = 0.0
+				_mv_a = 0.0
+				_mv_axis = heading
+		elif _flying and z_tap and _mv_delay <= 0.0:
+			_mv_mode = "reverse"
+			_mv_span = 0.73
+			_mv_t = 0.0
+			_mv_ang = 0.0
+			_mv_delay = 0.99
+		elif _flying and b_tap and _mv_delay <= 0.0:
+			_mv_mode = "dash"
+			_mv_span = 0.29
+			_mv_t = 0.0
+			_mv_dash = heading
+			_mv_delay = 1.09
+	# ── advance / drive velocity ─────────────────────────────────────
+	if _mv_mode != "":
+		_mv_t += delta
+		var u: float = clampf(_mv_t / _mv_span, 0.0, 1.0)
+		var sm: float = u * u * (3.0 - 2.0 * u)
+		var dts: float = maxf(delta, 0.0001)
+		if _mv_mode == "dash":
+			velocity = velocity.lerp(_mv_dash * AERO_DASH_SPEED, 1.0 - exp(-delta * 26.0))
+		elif _mv_mode == "flip":
+			_mv_pitch = -TAU * sm
+			velocity.y += (AERO_FLIP_LIFT * sin(u * TAU) - velocity.y) * (1.0 - exp(-delta * 12.0))
+			velocity.x += (dest.x - velocity.x) * delta * 2.0
+			velocity.z += (dest.z - velocity.z) * delta * 2.0
+		elif _mv_mode == "cork":
+			var e0: float = _mv_a * _mv_a * (3.0 - 2.0 * _mv_a)
+			var th0: float = TAU * e0
+			var th1: float = TAU * sm
+			var dx: float = float(_mv_side) * (AERO_CORK_SIDE * (sm - e0) + AERO_CORK_WAVE * (sin(th1) - sin(th0)))
+			velocity = _mv_axis * _mv_travel + _mv_right * (dx / dts)
+			velocity.y = AERO_CORK_LIFT * (cos(th0) - cos(th1)) / dts
+			_mv_roll = -th1 * float(_mv_side)
+			_mv_a = u
+		elif _mv_mode == "loop":
+			var a0: float = _mv_a
+			var r_dt: float = _mv_radius / dts
+			var la: float = TAU * a0
+			var lb: float = TAU * u
+			var extra: float = maxf(0.0, delta - (u - a0) * _mv_span)
+			velocity = _mv_axis * (r_dt * (sin(lb) - sin(la)) + TAU * r_dt * extra / _mv_span)
+			velocity.y = r_dt * (cos(la) - cos(lb))
+			_mv_pitch = TAU * u
+			_mv_a = u
+		elif _mv_mode == "reverse":
+			velocity.x *= exp(-delta * 5.2)
+			velocity.z *= exp(-delta * 5.2)
+			velocity.y = AERO_REV_LIFT * sin(PI * u)
+			if u > 0.6:
+				velocity.x += (dest.x - velocity.x) * (1.0 - exp(-delta * 5.0))
+				velocity.z += (dest.z - velocity.z) * (1.0 - exp(-delta * 5.0))
+			_mv_pitch = TAU * sm
+			var ang: float = PI * sm
+			var da: float = ang - _mv_ang
+			_mv_ang = ang
+			_visual_yaw += da
+			var cam := get_viewport().get_camera_3d()
+			if cam and cam.has_method("add_yaw"):
+				cam.call("add_yaw", da)
+		if u >= 1.0:
+			_mv_mode = ""
+			_mv_pitch = 0.0
+			_mv_roll = 0.0
+			_mv_a = 0.0
+	# ── drift (hold Alt in flight): air brake / slidey banked turn ────
+	var want_drift: bool = _flying and _mv_mode == "" and _mv_delay <= 0.0 \
+		and Input.is_physical_key_pressed(KEY_ALT) and speed_xz > 4.0
+	_mv_drift += ((1.0 if want_drift else 0.0) - _mv_drift) * (1.0 - exp(-delta * 11.0))
+	if _mv_drift > 0.09 and _mv_mode == "" and not _boosting:
+		var k_d: float = exp(-delta * 0.61)
+		velocity.x = velocity.x * k_d + dest.x * delta * 0.41
+		velocity.z = velocity.z * k_d + dest.z * delta * 0.41
+
+
 func _get_run_input() -> bool:
 	if InputMap.has_action("p%d_run" % _input_pid):
 		return Input.is_action_pressed("p%d_run" % _input_pid)
-	return Input.is_key_pressed(KEY_SHIFT) if _input_pid == 1 else Input.is_key_pressed(KEY_CTRL)
+	return Input.is_physical_key_pressed(KEY_SHIFT) if _input_pid == 1 else Input.is_physical_key_pressed(KEY_KP_ENTER)
 
 func _get_crouch_input() -> bool:
 	if InputMap.has_action("p%d_crouch" % _input_pid):
 		return Input.is_action_pressed("p%d_crouch" % _input_pid)
-	return Input.is_key_pressed(KEY_ALT) if _input_pid == 1 else Input.is_key_pressed(KEY_TAB)
+	# Physical polls: KP 2 sends KEY_DOWN (not KEY_KP_2) while NumLock is off.
+	return Input.is_physical_key_pressed(KEY_BRACKETLEFT) if _input_pid == 1 else Input.is_physical_key_pressed(KEY_KP_2)
 
 
 # ====================================================================
@@ -537,26 +1030,38 @@ func _unhandled_input(event: InputEvent) -> void:
 	if NetworkManager and NetworkManager.is_online and not is_multiplayer_authority(): return
 	if _is_dead or is_idle_clone: return
 
-	if is_hunter and GameManager and GameManager.is_armed(player_id) \
-			and event is InputEventMouseButton and event.pressed:
-		var cur: int = _weapon.get("current_weapon")
-		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			_weapon.call("set_weapon", (cur + 3) % 4)
-		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			_weapon.call("set_weapon", (cur + 1) % 4)
-
 	if player_id != 2 or not GameManager or GameManager.is_armed(2): return
+	# AI-driven Blue never plants from raw input - its brain does (see _apply_ai_input).
+	if ai_controller != null: return
 
-	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
-		var cam := get_viewport().get_camera_3d()
-		if cam and cam.get("_current_preset") == 1:
-			var from := cam.project_ray_origin(event.position)
-			var to   := from + cam.project_ray_normal(event.position) * 1000.0
-			var q    := PhysicsRayQueryParameters3D.create(from, to)
-			q.collision_mask = 1
-			var hit := get_world_3d().direct_space_state.intersect_ray(q)
-			if not hit.is_empty():
-				_implant_clone(hit.get("position"))
+	# P2 (Blue, unarmed while in 3D) plants a clone at the crosshair with KP 1.
+	# NOT the mouse: _unhandled_input is broadcast to every node, and P1 fires
+	# with LMB in 3D - a mouse handler here planted a clone for Blue every
+	# time Iron Man pulled the trigger. Online remote play keeps the mouse.
+	var plant_pressed: bool = false
+	if event is InputEventKey and event.pressed and not event.echo:
+		var kc: int = int((event as InputEventKey).physical_keycode)
+		if kc == 0:
+			kc = int((event as InputEventKey).keycode)
+		plant_pressed = (kc == KEY_KP_1)
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+		plant_pressed = NetworkManager != null and NetworkManager.is_online
+	if not plant_pressed:
+		return
+
+	var cam := get_viewport().get_camera_3d()
+	if cam == null or _implant_cd > 0.0:
+		return
+	var sc   := get_viewport().get_visible_rect().size / 2.0
+	var from := cam.project_ray_origin(sc)
+	var to   := from + cam.project_ray_normal(sc) * 200.0
+	var q    := PhysicsRayQueryParameters3D.create(from, to)
+	q.collision_mask = 1
+	q.exclude = [get_rid()]
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	if not hit.is_empty():
+		_implant_clone_at(hit.get("position"))
+
 
 
 # ====================================================================
@@ -569,12 +1074,24 @@ func _build_selector_ui() -> void:
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_selector_ui.add_child(bg)
 	var lbl := Label.new()
-	lbl.text = "HOLD [Q] AND PRESS [1-9] TO HOP"
+	lbl.text = "HOLD [KP +] AND PRESS [1-9] TO HOP"
 	lbl.set_anchors_preset(Control.PRESET_CENTER)
 	lbl.add_theme_font_size_override("font_size", 42)
 	_selector_ui.add_child(lbl)
 	_selector_ui.visible = false
 	add_child(_selector_ui)
+
+
+## Same placement rules the AI brain uses (AIController._maybe_plant_clone_3d):
+## clamp to the arena, stand on the floor, never stack clones within 3 m.
+func _implant_clone_at(pos: Vector3) -> void:
+	if _implant_cd > 0.0 or active_clones.size() >= 5: return
+	var p := Vector3(clampf(pos.x, -11.0, 11.0), 0.9, clampf(pos.z, -11.0, 11.0))
+	for c in active_clones:
+		if is_instance_valid(c) and (c as Node3D).global_position.distance_to(p) < 3.0:
+			return
+	_implant_cd = 1.2
+	_implant_clone(p)
 
 
 func _implant_clone(pos: Vector3) -> void:
@@ -599,6 +1116,328 @@ func _implant_clone(pos: Vector3) -> void:
 	clone.set("clone_number", clone_counter)
 	get_parent().add_child(clone)
 	active_clones.append(clone)
+	print("[CLONE] implant num=%d pos=%s ai=%s" % [clone_counter, str(pos), str(ai_controller != null)])
+
+
+## Called by GlueWall every physics tick an enemy body is touching the gel.
+func apply_glue(t: float) -> void:
+	glue_t = maxf(glue_t, t)
+
+
+## Plant a Glue Wall at a world position (clamped to the arena, base on the floor).
+func plant_glue_wall_at(pos: Vector3, yaw: float = NAN) -> void:
+	if _glue_cd > 0.0 or _is_dead or _has_won:
+		return
+	# Free Fire rule: max 3 walls alive - planting a 4th shatters the OLDEST one.
+	var alive: Array = []
+	for g in get_tree().get_nodes_in_group("glue_walls_3d"):
+		if is_instance_valid(g) and g.get("_ending") != true:
+			alive.append(g)
+	alive.sort_custom(func(a, b): return int(a.get("born")) < int(b.get("born")))
+	while alive.size() >= GLUE_MAX_WALLS:
+		var oldest = alive.pop_front()
+		if is_instance_valid(oldest) and oldest.has_method("shatter"):
+			oldest.call("shatter")
+		elif is_instance_valid(oldest):
+			oldest.queue_free()
+	var gp := Vector3(clampf(pos.x, -11.0, 11.0), 0.0, clampf(pos.z, -11.0, 11.0))
+	var w: Node3D = _GlueScript.new()
+	w.name = "GlueWall"
+	get_parent().add_child(w)
+	w.set("owner_id", player_id)
+	w.global_position = gp
+	if not is_nan(yaw):
+		w.rotation.y = yaw
+	else:
+		var dir: Vector3 = gp - global_position
+		dir.y = 0.0
+		if dir.length_squared() < 0.04:
+			dir = -global_transform.basis.z
+			dir.y = 0.0
+		if dir.length_squared() < 0.001:
+			dir = Vector3.FORWARD
+		w.rotation.y = atan2(dir.x, dir.z)
+	_glue_cd = GLUE_COOLDOWN
+
+
+## Human Blue (F5): Free Fire-style Gloo Wall - the wall pops up GLUE_PLACE_DIST in
+## FRONT of Blue, facing the way the camera looks (turn to the threat first; there is
+## no crosshair sniping any more).
+func _plant_glue_wall_at_cursor() -> void:
+	var dir := Vector3.ZERO
+	var cam := get_viewport().get_camera_3d()
+	if cam != null:
+		var cf: Vector3 = -cam.global_transform.basis.z
+		dir = Vector3(cf.x, 0.0, cf.z)
+	if dir.length_squared() < 0.0001:
+		dir = -global_transform.basis.z
+		dir.y = 0.0
+	if dir.length_squared() < 0.0001:
+		dir = Vector3.FORWARD
+	dir = dir.normalized()
+	var dist: float = GLUE_PLACE_DIST
+	# Never punch the wall through solid level geometry: shorten if something is in the way.
+	var chest: Vector3 = global_position + Vector3.UP * 1.0
+	var q := PhysicsRayQueryParameters3D.create(chest, chest + dir * (GLUE_PLACE_DIST + 0.4), 1, [get_rid()])
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	if not hit.is_empty():
+		var hitp: Vector3 = hit.get("position", chest)
+		dist = maxf(1.4, Vector2(hitp.x - global_position.x, hitp.z - global_position.z).length() - 0.45)
+	plant_glue_wall_at(global_position + dir * dist)
+
+
+func _exit_tree() -> void:
+	_cancel_glue_preview()
+	if _glue_preview != null and is_instance_valid(_glue_preview):
+		_glue_preview.queue_free()
+	_glue_preview = null
+	if _glue_grenade != null and is_instance_valid(_glue_grenade):
+		_glue_grenade.queue_free()
+	_glue_grenade = null
+	if _glue_hand_grenade != null and is_instance_valid(_glue_hand_grenade):
+		_glue_hand_grenade.queue_free()
+	_glue_hand_grenade = null
+
+
+## Free Fire F5 flow: hold to aim a live ghost wall (pitch sets distance, camera yaw
+## sets facing), release to throw a quick grenade that expands at the locked spot.
+## F6 toggles Smart Throw (one tap = instant deploy in front, no preview).
+func _update_glue_input() -> void:
+	var f6: bool = Input.is_physical_key_pressed(KEY_F6)
+	if f6 and not _f6_prev:
+		glue_smart_throw = not glue_smart_throw
+		_cancel_glue_preview()
+		print("[GLUE] smart_throw=%s" % str(glue_smart_throw))
+	_f6_prev = f6
+	var wa: bool = Input.is_physical_key_pressed(KEY_F5)
+	if glue_smart_throw:
+		_cancel_glue_preview()
+		if wa and not _glue_held and not _glue_throwing:
+			_plant_glue_wall_at_cursor()
+		_glue_held = wa
+		return
+	if not wa:
+		if _glue_previewing:
+			_cancel_glue_preview()
+			if _glue_cd <= 0.0 and not _glue_throwing:
+				_throw_glue_grenade(_glue_target_pos, _glue_target_yaw)
+		_glue_held = false
+		return
+	# Cancel without spending if another Blue ability is pressed while aiming.
+	if Input.is_physical_key_pressed(KEY_KP_1) or Input.is_physical_key_pressed(KEY_KP_0) \
+			or Input.is_physical_key_pressed(KEY_KP_7) or Input.is_physical_key_pressed(KEY_KP_9) \
+			or f6 or _glue_cd > 0.0:
+		_cancel_glue_preview()
+		_glue_held = true
+		return
+	if not _glue_held and not _glue_throwing and _glue_cd <= 0.0:
+		_glue_previewing = true
+		_ensure_glue_preview().visible = true
+	_glue_held = true
+	if _glue_previewing:
+		var aim := _glue_aim_target()
+		_glue_target_pos = aim["pos"]
+		_glue_target_yaw = aim["yaw"]
+		var p: Node3D = _ensure_glue_preview()
+		p.global_position = _glue_target_pos
+		p.rotation.y = _glue_target_yaw
+		p.visible = true
+		var hg := _ensure_glue_hand_grenade()
+		if hg != null:
+			hg.visible = true
+
+
+func _cancel_glue_preview() -> void:
+	_glue_previewing = false
+	if _glue_preview != null and is_instance_valid(_glue_preview):
+		_glue_preview.visible = false
+	if _glue_hand_grenade != null and is_instance_valid(_glue_hand_grenade):
+		_glue_hand_grenade.visible = false
+
+
+func _glue_cam_basis() -> Dictionary:
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		var d2 := -global_transform.basis.z
+		d2.y = 0.0
+		if d2.length_squared() < 0.0001:
+			d2 = Vector3.FORWARD
+		return {"dir": d2.normalized(), "yaw": atan2(d2.x, d2.z), "pitch": 0.0}
+	var cf: Vector3 = -cam.global_transform.basis.z
+	var dir := Vector3(cf.x, 0.0, cf.z)
+	if dir.length_squared() < 0.0001:
+		dir = -global_transform.basis.z
+		dir.y = 0.0
+	if dir.length_squared() < 0.0001:
+		dir = Vector3.FORWARD
+	dir = dir.normalized()
+	var pv = cam.get("_pitch")
+	if pv == null:
+		pv = cam.get("pitch")
+	var pitch: float = float(pv) if pv != null else 0.0
+	return {"dir": dir, "yaw": atan2(dir.x, dir.z), "pitch": pitch}
+
+
+## Camera pitch drives throw distance (down = close, up = far); raycast down snaps
+## the preview to the ground surface so it never floats.
+func _glue_aim_target() -> Dictionary:
+	var cd := _glue_cam_basis()
+	var dir: Vector3 = cd["dir"]
+	var yaw: float = float(cd["yaw"])
+	var pitch: float = float(cd["pitch"])
+	var dist: float = lerpf(GLUE_MIN_DIST, GLUE_MAX_DIST, clampf((pitch + 0.95) / 1.35, 0.0, 1.0))
+	var space := get_world_3d().direct_space_state
+	var chest: Vector3 = global_position + Vector3.UP * 1.05
+	var fwd := PhysicsRayQueryParameters3D.create(chest, chest + dir * (dist + 0.35), 1, [get_rid()])
+	var fh := space.intersect_ray(fwd)
+	if not fh.is_empty():
+		var hp: Vector3 = fh.get("position", chest)
+		dist = clampf(Vector2(hp.x - global_position.x, hp.z - global_position.z).length() - 0.45, GLUE_MIN_DIST, GLUE_MAX_DIST)
+	var want: Vector3 = global_position + dir * dist
+	want.x = clampf(want.x, -11.0, 11.0)
+	want.z = clampf(want.z, -11.0, 11.0)
+	var down := PhysicsRayQueryParameters3D.create(want + Vector3.UP * 3.0, want + Vector3.DOWN * 5.0, 1, [get_rid()])
+	var dh := space.intersect_ray(down)
+	want.y = float(dh.get("position", want).y) if not dh.is_empty() else 0.0
+	return {"pos": want, "yaw": yaw, "dist": dist}
+
+
+## Semi-transparent icy hologram of the wall (no collision), built once per Blue.
+func _ensure_glue_preview() -> Node3D:
+	if _glue_preview != null and is_instance_valid(_glue_preview):
+		return _glue_preview
+	const W := 3.0
+	const H := 2.4
+	const T := 0.32
+	var p := Node3D.new()
+	p.name = "GlooPreview"
+	get_parent().add_child(p)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.20, 0.76, 1.0, 0.30)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.emission_enabled = true
+	mat.emission = Color(0.20, 0.80, 1.0)
+	mat.emission_energy_multiplier = 0.65
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var slab := BoxMesh.new()
+	slab.size = Vector3(W, H, T)
+	var s := MeshInstance3D.new()
+	s.mesh = slab
+	s.material_override = mat
+	s.position = Vector3(0.0, H * 0.5, 0.0)
+	p.add_child(s)
+	var emat := StandardMaterial3D.new()
+	emat.albedo_color = Color(0.75, 0.98, 1.0, 0.92)
+	emat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	emat.emission_enabled = true
+	emat.emission = Color(0.45, 0.95, 1.0)
+	emat.emission_energy_multiplier = 1.0
+	emat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var bl := BoxMesh.new()
+	bl.size = Vector3(0.045, H + 0.04, T + 0.04)
+	var bh := BoxMesh.new()
+	bh.size = Vector3(W + 0.04, 0.045, T + 0.04)
+	for x in [-W * 0.5, W * 0.5]:
+		var e := MeshInstance3D.new()
+		e.mesh = bl
+		e.material_override = emat
+		e.position = Vector3(x, H * 0.5, 0.0)
+		p.add_child(e)
+	for y in [0.02, H + 0.01]:
+		var e := MeshInstance3D.new()
+		e.mesh = bh
+		e.material_override = emat
+		e.position = Vector3(0.0, y, 0.0)
+		p.add_child(e)
+	var gm := BoxMesh.new()
+	gm.size = Vector3(W + 0.14, 0.02, T + 0.55)
+	var g := MeshInstance3D.new()
+	g.mesh = gm
+	g.material_override = emat
+	g.position = Vector3(0.0, 0.02, 0.0)
+	p.add_child(g)
+	_glue_preview = p
+	return p
+
+
+## Small glowing ice grenade held in Blue's right hand while the preview is up.
+func _ensure_glue_hand_grenade() -> MeshInstance3D:
+	if _glue_hand_grenade != null and is_instance_valid(_glue_hand_grenade):
+		return _glue_hand_grenade
+	if _skeleton == null or not is_instance_valid(_skeleton):
+		return null
+	var hr = _skeleton.get("hand_r")
+	if hr == null or not (hr is Node3D):
+		return null
+	var m := SphereMesh.new()
+	m.radius = 0.085
+	m.height = 0.17
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.55, 0.94, 1.0, 0.90)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.emission_enabled = true
+	mat.emission = Color(0.25, 0.85, 1.0)
+	mat.emission_energy_multiplier = 1.1
+	var mi := MeshInstance3D.new()
+	mi.mesh = m
+	mi.material_override = mat
+	mi.position = Vector3(0.0, -0.10, -0.06)
+	(hr as Node3D).add_child(mi)
+	_glue_hand_grenade = mi
+	return mi
+
+
+## Throw a small ice grenade along a fast arc; it expands into the wall on landing.
+func _throw_glue_grenade(pos: Vector3, yaw: float) -> void:
+	if _glue_cd > 0.0 or _is_dead or _has_won or _glue_throwing:
+		return
+	var host: Node = get_parent()
+	if host == null:
+		plant_glue_wall_at(pos, yaw)
+		return
+	var gm := StandardMaterial3D.new()
+	gm.albedo_color = Color(0.62, 0.95, 1.0, 0.95)
+	gm.emission_enabled = true
+	gm.emission = Color(0.30, 0.90, 1.0)
+	gm.emission_energy_multiplier = 1.2
+	var mesh := SphereMesh.new()
+	mesh.radius = 0.12
+	mesh.height = 0.24
+	var g := MeshInstance3D.new()
+	g.mesh = mesh
+	g.material_override = gm
+	host.add_child(g)
+	var p0: Vector3 = global_position + Vector3.UP * 1.35
+	var p1: Vector3 = pos + Vector3.UP * 1.15
+	g.global_position = p0
+	_glue_grenade = g
+	_glue_throwing = true
+	var tw := create_tween()
+	tw.tween_property(g, "global_position", (p0 + p1) * 0.5 + Vector3.UP * 0.55, GLUE_THROW_TIME * 0.5).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(g, "global_position", p1, GLUE_THROW_TIME * 0.5).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tw.tween_callback(func():
+		_glue_throwing = false
+		if is_instance_valid(g):
+			g.queue_free()
+		if _glue_grenade == g:
+			_glue_grenade = null
+		if is_instance_valid(self) and not _is_dead and not _has_won:
+			plant_glue_wall_at(pos, yaw)
+	)
+
+
+## A weapon hit on an idle clone pops the decoy instead of hurting the real Blue.
+func _dispel_clone() -> void:
+	if not is_idle_clone or _is_dead:
+		return
+	_is_dead = true
+	print("[CLONE] dispel num=%d hp=%.0f" % [clone_number, GameManager.get_health(2)])
+	active_clones.erase(self)
+	remove_from_group("p%d_body_3d" % player_id)
+	set_physics_process(false)
+	velocity = Vector3.ZERO
+	queue_free()
 
 
 func _try_body_hop(cnum: int) -> void:
@@ -626,8 +1465,14 @@ func _try_body_hop(cnum: int) -> void:
 	for child in target_clone.get_children():
 		if child is Label3D: child.queue_free()
 	active_clones.erase(target_clone)
+	# The hopped-into shell was built as an idle clone (no shield / Ant-Man kits):
+	# give it both, and return the abandoned shell to normal size.
+	target_clone.call("_ensure_p2_kits")
+	if _ant and is_instance_valid(_ant) and _ant.has_method("reset_state"):
+		_ant.call("reset_state")
 
 	self.set("is_idle_clone", true)
+	print("[CLONE] HOP p%d -> clone %d" % [player_id, cnum])
 	_on_player_died(player_id)
 
 	var cam := get_viewport().get_camera_3d()
@@ -647,3 +1492,34 @@ func _try_body_hop(cnum: int) -> void:
 		GameManager.player_died.connect(target_clone._on_player_died)
 		GameManager.game_over.connect(target_clone._on_game_over)
 		GameManager.health_changed.connect(target_clone._on_health_changed)
+
+
+# ====================================================================
+# IRON MAN FLIGHT
+# ====================================================================
+func _set_flying(on: bool, on_floor: bool = false) -> void:
+	if on:
+		_flying = true
+		_flight_t = 0.0
+		if on_floor:
+			# AEGIS-style depart(): launch kick off the deck.
+			velocity.y = maxf(velocity.y, FLY_LAUNCH_KICK)
+			if _rig(): _rig().scale = _size_vec() * Vector3(0.86, 1.2, 0.86)
+	else:
+		_flying = false
+		_boosting = false
+		if _suit and is_instance_valid(_suit):
+			_suit.call("flash_repulsor")
+
+
+func is_flying() -> bool:
+	return _flying
+
+
+func aegis_flight_state() -> Dictionary:
+	return {
+		"flying": _flying,
+		"boost": _boosting,
+		"speed": Vector2(velocity.x, velocity.z).length(),
+		"altitude": global_position.y,
+	}

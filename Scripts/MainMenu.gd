@@ -1,39 +1,36 @@
 extends CanvasLayer
-## MainMenu.gd — Full-screen launch menu for Di-Wall.
-##
-## Offers:
-##   • Player vs Player  (local 2-player)
-##   • Play as Red       (human Red vs AI Blue)
-##   • Play as Blue      (human Blue vs AI Red)
-##   • Host Online       (P2P ENet host with Room Code)
-##   • Join Online       (P2P ENet join with Room Code)
-##
-## Sets GameManager.ai_mode, .ai_plays_as, .ai_difficulty, NetworkManager options, then starts the scene.
+## MainMenu.gd — God of War Ragnarök Style AAA Left-Aligned Launch Menu.
+## Features:
+##   • Fullscreen cinematic character background artwork
+##   • Left-aligned vertical navigation menu list
+##   • Glowing text highlights on hover and active selection
+##   • Dynamic sub-options for game mode, map arena, AI difficulty, & multiplayer
+##   • Bottom-right engine status & bottom-left control legends
 
 signal play_requested
 
 const COLORS = {
-	"bg":         Color(0.04, 0.04, 0.08),
-	"panel":      Color(0.08, 0.08, 0.14, 0.95),
-	"accent_red": Color(0.9,  0.15, 0.12),
-	"accent_blu": Color(0.15, 0.35, 0.95),
-	"accent_net": Color(0.20, 0.70, 0.85),
-	"txt":        Color(0.92, 0.92, 0.96),
-	"sub":        Color(0.55, 0.55, 0.70),
-	"btn_bg":     Color(0.12, 0.12, 0.20),
-	"btn_hover":  Color(0.20, 0.20, 0.32),
-	"highlight":  Color(1.0,  0.85, 0.25),
+	"txt":        Color(0.95, 0.96, 1.0),
+	"sub":        Color(0.65, 0.72, 0.85),
+	"highlight":  Color(1.0, 0.82, 0.22),
+	"accent_red": Color(1.0, 0.25, 0.2),
+	"accent_blu": Color(0.2, 0.6, 1.0),
+	"accent_net": Color(0.25, 0.8, 0.9),
+	"btn_bg":     Color(0.06, 0.08, 0.14, 0.85),
+	"btn_hover":  Color(0.12, 0.16, 0.28, 0.95),
 }
 
 var _selected_mode:       int = 0   # 0=PvP, 1=HumanRed, 2=HumanBlue, 3=HostNet, 4=JoinNet
 var _selected_difficulty: int = 2   # 0=Easy, 1=Medium, 2=Hard
 var _host_chosen_role:    int = 0   # 0=Random, 1=Red, 2=Blue
+var _selected_map:        int = 0
 
 var _mode_btns:        Array[Button] = []
 var _diff_btns:        Array[Button] = []
 var _host_role_btns:   Array[Button] = []
+var _map_btns:         Array[Button] = []
 var _start_btn:        Button
-var _scanline:         ColorRect
+
 var _diff_container:   Control   # toggled for AI mode
 var _host_container:   Control   # toggled for Host mode
 var _join_container:   Control   # toggled for Join mode
@@ -53,88 +50,112 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_anim_time += delta
-	if _scanline:
-		_scanline.position.y = fmod(_anim_time * 120.0, get_viewport().size.y)
 
 
 # ====================================================================
-# UI BUILD
+# GOD OF WAR RAGNAROK STYLE AAA UI BUILD
 # ====================================================================
 func _build_ui() -> void:
 	var vp: Vector2 = get_viewport().get_visible_rect().size
 
-	# ── Background ──────────────────────────────────────────────────────────
-	var bg := ColorRect.new()
-	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	bg.color = COLORS["bg"]
-	add_child(bg)
+	# 1. Fullscreen Cinematic Background Artwork
+	var bg_tex := TextureRect.new()
+	bg_tex.name = "BackgroundArt"
+	bg_tex.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg_tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	# Shipped background first; the old hardcoded absolute path printed
+	# "ERROR: Error opening file 'd:/CharOfLead/menu_bg.png'" on every boot for
+	# any project located elsewhere. Only try that legacy path if it exists.
+	if ResourceLoader.exists("res://menu_bg.png"):
+		bg_tex.texture = load("res://menu_bg.png")
+	elif FileAccess.file_exists("d:/CharOfLead/menu_bg.png"):
+		var img := Image.load_from_file("d:/CharOfLead/menu_bg.png")
+		if img:
+			bg_tex.texture = ImageTexture.create_from_image(img)
+	add_child(bg_tex)
 
-	# Scan-line strip
-	_scanline = ColorRect.new()
-	_scanline.size = Vector2(vp.x, 2.0)
-	_scanline.color = Color(0.5, 0.7, 1.0, 0.06)
-	_scanline.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(_scanline)
+	# Left Side Dark Vignette (ensures 100% readable text on the left)
+	var vignette := ColorRect.new()
+	vignette.set_anchors_preset(Control.PRESET_FULL_RECT)
+	vignette.color = Color(0.02, 0.03, 0.06, 0.45)
+	vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(vignette)
 
-	# ── Center panel ────────────────────────────────────────────────────────
-	var panel_sz := Vector2(minf(700, vp.x * 0.90), minf(740, vp.y * 0.92))
-	var panel := PanelContainer.new()
-	panel.set_anchors_preset(Control.PRESET_CENTER)
-	panel.position = -panel_sz * 0.5
-	panel.custom_minimum_size = panel_sz
+	var left_gradient := TextureRect.new()
+	left_gradient.set_anchors_preset(Control.PRESET_FULL_RECT)
+	left_gradient.texture = _generate_left_dark_gradient()
+	left_gradient.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(left_gradient)
+
+	# 2. Top-Left Title Logo (God of War Ragnarok Style Header)
+	var title_box := VBoxContainer.new()
+	title_box.position = Vector2(80, 50)
+	title_box.add_theme_constant_override("separation", 0)
+	add_child(title_box)
+
+	var title_lbl := Label.new()
+	title_lbl.text = "DI-WALL"
+	title_lbl.add_theme_font_size_override("font_size", 54)
+	title_lbl.add_theme_color_override("font_color", Color(0.98, 0.98, 1.0))
+	title_box.add_child(title_lbl)
+
+	var sub_lbl := Label.new()
+	sub_lbl.text = "DUAL DIMENSION PvP & MULTIPLAYER"
+	sub_lbl.add_theme_font_size_override("font_size", 12)
+	sub_lbl.add_theme_color_override("font_color", Color(0.4, 0.75, 1.0))
+	title_box.add_child(sub_lbl)
+
+	# 3. Left-Aligned Vertical Navigation Menu Panel (God of War Ragnarok Style)
+	var nav_panel := PanelContainer.new()
+	nav_panel.position = Vector2(65, 165)
+	nav_panel.custom_minimum_size = Vector2(400, 550)
 
 	var ps := StyleBoxFlat.new()
-	ps.bg_color = COLORS["panel"]
+	ps.bg_color = Color(0.02, 0.03, 0.07, 0.88)
 	ps.corner_radius_top_left     = 12
 	ps.corner_radius_top_right    = 12
 	ps.corner_radius_bottom_left  = 12
 	ps.corner_radius_bottom_right = 12
 	ps.border_width_left   = 1; ps.border_width_right  = 1
 	ps.border_width_top    = 1; ps.border_width_bottom = 1
-	ps.border_color = Color(0.25, 0.30, 0.55, 0.6)
-	panel.add_theme_stylebox_override("panel", ps)
-	add_child(panel)
+	ps.border_color = Color(0.18, 0.35, 0.65, 0.5)
+	nav_panel.add_theme_stylebox_override("panel", ps)
+	add_child(nav_panel)
 
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 14)
-	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
-	panel.add_child(vbox)
+	var nav_margin := MarginContainer.new()
+	nav_margin.add_theme_constant_override("margin_left", 16)
+	nav_margin.add_theme_constant_override("margin_top", 16)
+	nav_margin.add_theme_constant_override("margin_right", 16)
+	nav_margin.add_theme_constant_override("margin_bottom", 16)
+	nav_panel.add_child(nav_margin)
 
-	# ── Title ────────────────────────────────────────────────────────────────
-	_add_spacer(vbox, 8)
-	var title := Label.new()
-	title.text = "DI-WALL"
-	title.add_theme_font_size_override("font_size", 48)
-	title.add_theme_color_override("font_color", COLORS["txt"])
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	vbox.add_child(title)
+	var nav_vbox := VBoxContainer.new()
+	nav_vbox.add_theme_constant_override("separation", 14)
+	nav_margin.add_child(nav_vbox)
 
-	var subtitle := Label.new()
-	subtitle.text = "DUAL DIMENSION PvP & ONLINE MULTIPLAYER"
-	subtitle.add_theme_font_size_override("font_size", 12)
-	subtitle.add_theme_color_override("font_color", COLORS["sub"])
-	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	vbox.add_child(subtitle)
+	# Primary Action Button (▶ START MATCH)
+	_start_btn = _make_gow_start_btn("▶  START MATCH")
+	_start_btn.pressed.connect(_on_start_pressed)
+	nav_vbox.add_child(_start_btn)
 
-	_add_separator(vbox, COLORS["accent_red"])
-	_add_section_label(vbox, "GAME MODE")
-
-	var mode_hbox := HBoxContainer.new()
-	mode_hbox.add_theme_constant_override("separation", 6)
-	mode_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	vbox.add_child(mode_hbox)
+	# Section 1: Select Game Mode
+	_add_gow_section_label(nav_vbox, "GAME MODE")
+	var mode_vbox := VBoxContainer.new()
+	mode_vbox.add_theme_constant_override("separation", 4)
+	nav_vbox.add_child(mode_vbox)
 
 	var mode_defs := [
-		["⚔ Local PvP",      Color(0.25, 0.50, 0.28)],
-		["🔴 vs AI (Red)",    COLORS["accent_red"]],
-		["🔵 vs AI (Blue)",   COLORS["accent_blu"]],
-		["🌐 Host Online",    COLORS["accent_net"]],
-		["🔗 Join Online",    Color(0.85, 0.45, 0.15)],
+		["⚔ Local PvP (2 Player)",    Color(0.3, 0.8, 0.4)],
+		["🔴 vs AI (Red Soldier)",    COLORS["accent_red"]],
+		["🔵 vs AI (Blue Assassin)", COLORS["accent_blu"]],
+		["🌐 Host Online Room",       COLORS["accent_net"]],
+		["🔗 Join Online Room",       Color(0.9, 0.5, 0.2)],
 	]
 	for i in mode_defs.size():
 		var def = mode_defs[i]
-		var btn := _make_toggle_btn(def[0], def[1], Vector2(125, 46))
-		mode_hbox.add_child(btn)
+		var btn := _make_gow_toggle_btn(def[0], def[1], Vector2(360, 36))
+		mode_vbox.add_child(btn)
 		_mode_btns.append(btn)
 		var idx := i
 		btn.pressed.connect(func():
@@ -142,29 +163,41 @@ func _build_ui() -> void:
 			_update_selections()
 		)
 
-	_add_separator(vbox, COLORS["accent_blu"])
+	# Section 2: Map Arena Selection
+	_add_gow_section_label(nav_vbox, "MAP ARENA")
+	var map_hbox := HBoxContainer.new()
+	map_hbox.add_theme_constant_override("separation", 6)
+	nav_vbox.add_child(map_hbox)
 
-	# ── AI Difficulty container (hidden outside AI mode) ──────────────────────
+	var map_defs := [
+		["CROSSFIRE", Color(0.25, 0.55, 0.90)],
+		["CITADEL", Color(0.80, 0.45, 0.18)],
+		["SWITCHBACK", Color(0.45, 0.78, 0.45)],
+	]
+	for i in map_defs.size():
+		var def = map_defs[i]
+		var btn := _make_gow_toggle_btn(def[0], def[1], Vector2(116, 34))
+		map_hbox.add_child(btn)
+		_map_btns.append(btn)
+		var idx := i
+		btn.pressed.connect(func():
+			_selected_map = idx
+			_update_selections()
+		)
+
+	# AI Difficulty container
 	_diff_container = VBoxContainer.new()
-	_diff_container.name = "DiffContainer"
-	_diff_container.add_theme_constant_override("separation", 6)
-	vbox.add_child(_diff_container)
-
-	_add_section_label(_diff_container, "AI DIFFICULTY")
-
+	_diff_container.add_theme_constant_override("separation", 4)
+	nav_vbox.add_child(_diff_container)
+	_add_gow_section_label(_diff_container, "AI DIFFICULTY")
 	var diff_hbox := HBoxContainer.new()
-	diff_hbox.add_theme_constant_override("separation", 8)
-	diff_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	diff_hbox.add_theme_constant_override("separation", 6)
 	_diff_container.add_child(diff_hbox)
 
-	var diff_defs := [
-		["EASY",   Color(0.20, 0.65, 0.25)],
-		["MEDIUM", Color(0.80, 0.60, 0.10)],
-		["HARD",   Color(0.85, 0.15, 0.12)],
-	]
+	var diff_defs := [["EASY", Color(0.2, 0.7, 0.3)], ["MEDIUM", Color(0.8, 0.6, 0.1)], ["HARD", Color(0.85, 0.2, 0.15)]]
 	for i in diff_defs.size():
 		var def = diff_defs[i]
-		var btn := _make_toggle_btn(def[0], def[1], Vector2(140, 42))
+		var btn := _make_gow_toggle_btn(def[0], def[1], Vector2(116, 34))
 		diff_hbox.add_child(btn)
 		_diff_btns.append(btn)
 		var idx := i
@@ -173,26 +206,19 @@ func _build_ui() -> void:
 			_update_selections()
 		)
 
-	# ── Online Host container ─────────────────────────────────────────────────
+	# Online Host container
 	_host_container = VBoxContainer.new()
-	_host_container.name = "HostContainer"
-	_host_container.add_theme_constant_override("separation", 6)
-	vbox.add_child(_host_container)
-
-	_add_section_label(_host_container, "YOUR HOST ROLE")
+	_host_container.add_theme_constant_override("separation", 4)
+	nav_vbox.add_child(_host_container)
+	_add_gow_section_label(_host_container, "HOST ROLE & ROOM CODE")
 	var role_hbox := HBoxContainer.new()
-	role_hbox.add_theme_constant_override("separation", 8)
-	role_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	role_hbox.add_theme_constant_override("separation", 6)
 	_host_container.add_child(role_hbox)
 
-	var role_defs := [
-		["🎲 Random", COLORS["txt"]],
-		["🔴 Red Soldier", COLORS["accent_red"]],
-		["🔵 Blue Assassin", COLORS["accent_blu"]],
-	]
+	var role_defs := [["🎲 Random", COLORS["txt"]], ["🔴 Red", COLORS["accent_red"]], ["🔵 Blue", COLORS["accent_blu"]]]
 	for i in role_defs.size():
 		var def = role_defs[i]
-		var btn := _make_toggle_btn(def[0], def[1], Vector2(150, 40))
+		var btn := _make_gow_toggle_btn(def[0], def[1], Vector2(116, 34))
 		role_hbox.add_child(btn)
 		_host_role_btns.append(btn)
 		var idx := i
@@ -201,133 +227,124 @@ func _build_ui() -> void:
 			_update_selections()
 		)
 
-	var code_box := VBoxContainer.new()
-	code_box.add_theme_constant_override("separation", 2)
-	_host_container.add_child(code_box)
-
 	var room_code := NetworkManager.get_room_code() if NetworkManager else "1050"
 	_host_code_lbl = Label.new()
-	_host_code_lbl.text = "YOUR ROOM CODE:  %s" % room_code
-	_host_code_lbl.add_theme_font_size_override("font_size", 22)
+	_host_code_lbl.text = "ROOM CODE: %s" % room_code
+	_host_code_lbl.add_theme_font_size_override("font_size", 15)
 	_host_code_lbl.add_theme_color_override("font_color", COLORS["highlight"])
-	_host_code_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	code_box.add_child(_host_code_lbl)
+	_host_container.add_child(_host_code_lbl)
 
-	var ip_info := Label.new()
-	var local_ip := NetworkManager.get_local_ip() if NetworkManager else "127.0.0.1"
-	ip_info.text = "Share this Room Code with your friend! (Local IP: %s)" % local_ip
-	ip_info.add_theme_font_size_override("font_size", 11)
-	ip_info.add_theme_color_override("font_color", COLORS["sub"])
-	ip_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	code_box.add_child(ip_info)
-
-	# ── Online Join container ─────────────────────────────────────────────────
+	# Online Join container
 	_join_container = VBoxContainer.new()
-	_join_container.name = "JoinContainer"
-	_join_container.add_theme_constant_override("separation", 6)
-	vbox.add_child(_join_container)
-
-	_add_section_label(_join_container, "ENTER ROOM CODE TO JOIN")
-	var join_hbox := HBoxContainer.new()
-	join_hbox.add_theme_constant_override("separation", 10)
-	join_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	_join_container.add_child(join_hbox)
-
-	var code_input_lbl := Label.new()
-	code_input_lbl.text = "Room Code:"
-	code_input_lbl.add_theme_font_size_override("font_size", 14)
-	code_input_lbl.add_theme_color_override("font_color", COLORS["txt"])
-	join_hbox.add_child(code_input_lbl)
-
+	_join_container.add_theme_constant_override("separation", 4)
+	nav_vbox.add_child(_join_container)
+	_add_gow_section_label(_join_container, "JOIN ROOM CODE")
 	_code_edit = LineEdit.new()
-	_code_edit.placeholder_text = "e.g. 1050 or 'local'"
-	_code_edit.custom_minimum_size = Vector2(220, 42)
-	_code_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_code_edit.add_theme_font_size_override("font_size", 16)
+	_code_edit.placeholder_text = "Enter Room Code (e.g. 1050)"
+	_code_edit.custom_minimum_size = Vector2(260, 36)
+	_code_edit.add_theme_font_size_override("font_size", 14)
 	if NetworkManager:
 		var last_c := NetworkManager.load_last_code()
-		if last_c != "":
-			_code_edit.text = last_c
-	join_hbox.add_child(_code_edit)
+		if last_c != "": _code_edit.text = last_c
+	_join_container.add_child(_code_edit)
 
-	var local_hint := Label.new()
-	local_hint.text = "Testing 2 instances on 1 laptop? Type the Room Code or 'local'!"
-	local_hint.add_theme_font_size_override("font_size", 11)
-	local_hint.add_theme_color_override("font_color", COLORS["sub"])
-	local_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_join_container.add_child(local_hint)
-
-	# ── Status Label ──────────────────────────────────────────────────────────
+	# Status Label
 	_status_lbl = Label.new()
 	_status_lbl.text = ""
 	_status_lbl.add_theme_font_size_override("font_size", 13)
 	_status_lbl.add_theme_color_override("font_color", COLORS["accent_net"])
-	_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	vbox.add_child(_status_lbl)
+	nav_vbox.add_child(_status_lbl)
 
-	_add_separator(vbox, Color(0.3, 0.3, 0.4, 0.4))
-	_add_controls_box(vbox)
+	# Controls Legend Box (Left Side)
+	_add_gow_controls_legend(nav_vbox)
 
-	# ── Start button ──────────────────────────────────────────────────────────
-	_add_spacer(vbox, 4)
-	var center := CenterContainer.new()
-	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	vbox.add_child(center)
-	_start_btn = _make_start_btn()
-	center.add_child(_start_btn)
-	_add_spacer(vbox, 8)
-
-	var ver := Label.new()
-	ver.text = "v0.2.0 — Dual-Dimension Online Room Code Matchmaking"
-	ver.add_theme_font_size_override("font_size", 10)
-	ver.add_theme_color_override("font_color", COLORS["sub"])
-	ver.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	vbox.add_child(ver)
+	# 4. Bottom Right Status Info (God of War Ragnarok style)
+	var status_info := Label.new()
+	status_info.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	status_info.position = Vector2(-380, -45)
+	status_info.size = Vector2(360, 30)
+	status_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	status_info.text = "Dual-Dimension Engine v0.2.0 (100%)"
+	status_info.add_theme_font_size_override("font_size", 12)
+	status_info.add_theme_color_override("font_color", Color(0.85, 0.9, 1.0, 0.75))
+	add_child(status_info)
 
 
-func _add_spacer(parent: Control, height: int) -> void:
-	var sp := Control.new()
-	sp.custom_minimum_size = Vector2(0, height)
-	parent.add_child(sp)
+# ====================================================================
+# HELPERS & STYLES
+# ====================================================================
+func _generate_left_dark_gradient() -> GradientTexture2D:
+	var tex := GradientTexture2D.new()
+	var grad := Gradient.new()
+	grad.set_color(0, Color(0.02, 0.03, 0.06, 0.98))
+	grad.set_color(1, Color(0.02, 0.03, 0.06, 0.00))
+	tex.gradient = grad
+	tex.fill_from = Vector2(0.0, 0.5)
+	tex.fill_to = Vector2(0.48, 0.5)
+	tex.width = 512
+	tex.height = 512
+	return tex
 
 
-func _add_separator(parent: Control, col: Color) -> void:
-	var sep := ColorRect.new()
-	sep.custom_minimum_size = Vector2(0, 1)
-	sep.color = Color(col.r, col.g, col.b, 0.35)
-	parent.add_child(sep)
-
-
-func _add_section_label(parent: Control, txt: String) -> void:
+func _add_gow_section_label(parent: Control, txt: String) -> void:
 	var lbl := Label.new()
 	lbl.text = txt
 	lbl.add_theme_font_size_override("font_size", 11)
-	lbl.add_theme_color_override("font_color", COLORS["sub"])
-	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl.add_theme_color_override("font_color", Color(0.5, 0.65, 0.85))
 	parent.add_child(lbl)
 
 
-func _make_toggle_btn(txt: String, accent: Color, sz: Vector2 = Vector2(160, 52)) -> Button:
+func _make_gow_start_btn(txt: String) -> Button:
 	var btn := Button.new()
 	btn.text = txt
-	btn.custom_minimum_size = sz
-	btn.add_theme_font_size_override("font_size", 13)
-	btn.add_theme_color_override("font_color", COLORS["txt"])
-	btn.toggle_mode = false
-	btn.add_theme_stylebox_override("normal",  _btn_style(COLORS["btn_bg"],          accent, false))
-	btn.add_theme_stylebox_override("hover",   _btn_style(COLORS["btn_hover"],       accent, false))
-	btn.add_theme_stylebox_override("pressed", _btn_style(accent.darkened(0.25),     accent, true))
-	btn.add_theme_stylebox_override("focus",   _btn_style(COLORS["btn_hover"],       accent, false))
+	btn.custom_minimum_size = Vector2(360, 48)
+	btn.add_theme_font_size_override("font_size", 18)
+	btn.add_theme_color_override("font_color", Color(0.04, 0.05, 0.1))
+
+	var s_n := StyleBoxFlat.new()
+	s_n.bg_color = Color(1.0, 0.82, 0.22)
+	s_n.border_width_left = 3; s_n.border_width_right = 3
+	s_n.border_width_top = 3; s_n.border_width_bottom = 3
+	s_n.border_color = Color(1.0, 0.95, 0.7)
+	s_n.corner_radius_top_left     = 8
+	s_n.corner_radius_top_right    = 8
+	s_n.corner_radius_bottom_left  = 8
+	s_n.corner_radius_bottom_right = 8
+
+	var s_h := s_n.duplicate() as StyleBoxFlat
+	s_h.bg_color = Color(1.0, 0.92, 0.38)
+	s_h.border_color = Color(1.0, 1.0, 0.85)
+
+	var s_p := s_n.duplicate() as StyleBoxFlat
+	s_p.bg_color = Color(0.85, 0.68, 0.15)
+
+	btn.add_theme_stylebox_override("normal",  s_n)
+	btn.add_theme_stylebox_override("hover",   s_h)
+	btn.add_theme_stylebox_override("pressed", s_p)
+	btn.add_theme_stylebox_override("focus",   s_h)
 	return btn
 
 
-func _btn_style(bg: Color, border: Color, selected: bool) -> StyleBoxFlat:
+func _make_gow_toggle_btn(txt: String, accent: Color, sz: Vector2 = Vector2(360, 36)) -> Button:
+	var btn := Button.new()
+	btn.text = txt
+	btn.custom_minimum_size = sz
+	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	btn.add_theme_font_size_override("font_size", 13)
+	btn.add_theme_color_override("font_color", Color(0.85, 0.88, 0.95))
+	btn.add_theme_stylebox_override("normal",  _gow_btn_style(COLORS["btn_bg"], accent, false))
+	btn.add_theme_stylebox_override("hover",   _gow_btn_style(COLORS["btn_hover"], accent, false))
+	btn.add_theme_stylebox_override("pressed", _gow_btn_style(accent.darkened(0.3), accent, true))
+	btn.add_theme_stylebox_override("focus",   _gow_btn_style(COLORS["btn_hover"], accent, false))
+	return btn
+
+
+func _gow_btn_style(bg: Color, border: Color, selected: bool) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
 	s.bg_color = bg
-	s.border_width_left   = 1; s.border_width_right  = 1
-	s.border_width_top    = 2 if selected else 1
-	s.border_width_bottom = 2 if selected else 1
-	s.border_color = border if selected else Color(border.r, border.g, border.b, 0.35)
+	s.border_width_left = 3 if selected else 1
+	s.border_width_right = 1; s.border_width_top = 1; s.border_width_bottom = 1
+	s.border_color = border if selected else Color(border.r, border.g, border.b, 0.3)
 	s.corner_radius_top_left     = 6
 	s.corner_radius_top_right    = 6
 	s.corner_radius_bottom_left  = 6
@@ -335,80 +352,78 @@ func _btn_style(bg: Color, border: Color, selected: bool) -> StyleBoxFlat:
 	return s
 
 
-func _make_start_btn() -> Button:
-	var btn := Button.new()
-	btn.text = "▶  START MATCH"
-	btn.custom_minimum_size = Vector2(300, 52)
-	btn.add_theme_font_size_override("font_size", 18)
-	btn.add_theme_color_override("font_color", Color(0.05, 0.05, 0.08))
+func _add_gow_controls_legend(parent: Control) -> void:
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(360, 0)
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	
+	var ps := StyleBoxFlat.new()
+	ps.bg_color = Color(0.04, 0.06, 0.12, 0.75)
+	ps.corner_radius_top_left = 6; ps.corner_radius_top_right = 6
+	ps.corner_radius_bottom_left = 6; ps.corner_radius_bottom_right = 6
+	ps.border_width_left = 1; ps.border_width_right = 1
+	ps.border_width_top = 1; ps.border_width_bottom = 1
+	ps.border_color = Color(0.2, 0.4, 0.7, 0.4)
+	ps.content_margin_left = 8
+	ps.content_margin_right = 8
+	ps.content_margin_top = 5
+	ps.content_margin_bottom = 5
+	panel.add_theme_stylebox_override("panel", ps)
+	parent.add_child(panel)
 
-	var s_n := StyleBoxFlat.new()
-	s_n.bg_color = COLORS["highlight"]
-	s_n.corner_radius_top_left     = 8
-	s_n.corner_radius_top_right    = 8
-	s_n.corner_radius_bottom_left  = 8
-	s_n.corner_radius_bottom_right = 8
+	# Short lines, each auto-wrapped to the panel width: the old 2-column grid of
+	# single-line labels widened the whole nav panel (and the START button) past the
+	# right edge of the screen.
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 2)
+	panel.add_child(vbox)
 
-	var s_h := s_n.duplicate() as StyleBoxFlat
-	s_h.bg_color = COLORS["highlight"].lightened(0.12)
-
-	var s_p := s_n.duplicate() as StyleBoxFlat
-	s_p.bg_color = COLORS["highlight"].darkened(0.15)
-
-	btn.add_theme_stylebox_override("normal",  s_n)
-	btn.add_theme_stylebox_override("hover",   s_h)
-	btn.add_theme_stylebox_override("pressed", s_p)
-	btn.add_theme_stylebox_override("focus",   s_h)
-	btn.pressed.connect(_on_start_pressed)
-	return btn
-
-
-func _add_controls_box(parent: Control) -> void:
-	var grid := GridContainer.new()
-	grid.columns = 4
-	grid.add_theme_constant_override("h_separation", 12)
-	grid.add_theme_constant_override("v_separation", 3)
-	parent.add_child(grid)
-
-	var rows := [
-		["Red (3D): WASD+Space", "Mouse aim / LMB fire", "Blue (2D): Arrow keys", "Mouse aim / . fire"],
-		["C: camera cycle",      "P: force swap",        "Ctrl+R: restart",       "O: track cam switch"],
+	var bindings := [
+		"🔴 P1 — [WASD] move · [Space] lift/climb · [C] descend · [Shift] boost · [F] flight · [LMB]/[RMB] fire",
+		"🔴 P1 — [1-5] kit · [Q X E T] · [J] melee · [K] guard · [L] dodge · [V] flip · [U] loop · [Z] reverse · [B] dash · [Alt] drift",
+		"🔴 P1 — brackets [ ] = crouch / prone · [;] detonate",
+		"🔵 P2 — [KP 8/5/4/6] move · [.] punch · [/] jump · [KP Enter] run · [KP 2] crouch · [KP .] prone",
+		"🔵 P2 — [KP 7/9] shrink/giant · [KP 0] stomp · [KP / * -] guard/dodge/field · [KP 1] clone · [KP + then 1-9] hop · [F5] glue wall",
+		"[H] Help · [M] Mute · [F1] Camera · [F2] 2D Cam · [F8] Force Swap · [Ctrl+R] Restart",
 	]
-	for row in rows:
-		for cell in row:
-			var lbl := Label.new()
-			lbl.text = cell
-			lbl.add_theme_font_size_override("font_size", 10)
-			lbl.add_theme_color_override("font_color", COLORS["sub"])
-			lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			grid.add_child(lbl)
+	for txt in bindings:
+		var lbl := Label.new()
+		lbl.text = txt
+		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.add_theme_font_size_override("font_size", 10)
+		lbl.add_theme_color_override("font_color", Color(0.75, 0.82, 0.95))
+		vbox.add_child(lbl)
 
 
+# ====================================================================
+# EVENT HANDLERS & MATCH LAUNCH
+# ====================================================================
 func _update_selections() -> void:
 	var is_ai := (_selected_mode == 1 or _selected_mode == 2)
 	var is_host := (_selected_mode == 3)
 	var is_join := (_selected_mode == 4)
 
-	# Toggle panels
+	# Toggle sub-containers
 	if _diff_container: _diff_container.visible = is_ai
 	if _host_container: _host_container.visible = is_host
 	if _join_container: _join_container.visible = is_join
 
 	# Highlight mode buttons
 	var mode_colors := [
-		Color(0.25, 0.50, 0.28),
+		Color(0.3, 0.8, 0.4),
 		COLORS["accent_red"],
 		COLORS["accent_blu"],
 		COLORS["accent_net"],
-		Color(0.85, 0.45, 0.15)
+		Color(0.9, 0.5, 0.2)
 	]
 	for i in _mode_btns.size():
 		var btn := _mode_btns[i]
 		var sel := (i == _selected_mode)
 		var accent: Color = mode_colors[i]
-		btn.add_theme_stylebox_override("normal", _btn_style(
-			accent.darkened(0.45) if sel else COLORS["btn_bg"], accent, sel))
-		btn.modulate = Color.WHITE if sel else Color(0.75, 0.75, 0.85)
+		btn.add_theme_stylebox_override("normal", _gow_btn_style(
+			accent.darkened(0.55) if sel else COLORS["btn_bg"], accent, sel))
+		btn.modulate = Color.WHITE if sel else Color(0.75, 0.78, 0.85)
 
 	# Highlight difficulty buttons
 	var diff_colors := [Color(0.20, 0.65, 0.25), Color(0.80, 0.60, 0.10), Color(0.85, 0.15, 0.12)]
@@ -416,9 +431,19 @@ func _update_selections() -> void:
 		var btn := _diff_btns[i]
 		var sel := (i == _selected_difficulty)
 		var accent: Color = diff_colors[i]
-		btn.add_theme_stylebox_override("normal", _btn_style(
-			accent.darkened(0.4) if sel else COLORS["btn_bg"], accent, sel))
-		btn.modulate = Color.WHITE if sel else Color(0.65, 0.65, 0.75)
+		btn.add_theme_stylebox_override("normal", _gow_btn_style(
+			accent.darkened(0.5) if sel else COLORS["btn_bg"], accent, sel))
+		btn.modulate = Color.WHITE if sel else Color(0.65, 0.68, 0.75)
+
+	# Highlight arena buttons
+	var map_colors := [Color(0.25, 0.55, 0.90), Color(0.80, 0.45, 0.18), Color(0.45, 0.78, 0.45)]
+	for i in _map_btns.size():
+		var btn := _map_btns[i]
+		var sel := (i == _selected_map)
+		var accent: Color = map_colors[i]
+		btn.add_theme_stylebox_override("normal", _gow_btn_style(
+			accent.darkened(0.5) if sel else COLORS["btn_bg"], accent, sel))
+		btn.modulate = Color.WHITE if sel else Color(0.65, 0.68, 0.75)
 
 	# Highlight host role buttons
 	var role_colors := [COLORS["txt"], COLORS["accent_red"], COLORS["accent_blu"]]
@@ -426,82 +451,46 @@ func _update_selections() -> void:
 		var btn := _host_role_btns[i]
 		var sel := (i == _host_chosen_role)
 		var accent: Color = role_colors[i]
-		btn.add_theme_stylebox_override("normal", _btn_style(
-			accent.darkened(0.4) if sel else COLORS["btn_bg"], accent, sel))
-		btn.modulate = Color.WHITE if sel else Color(0.65, 0.65, 0.75)
-
-	# Update start button label
-	if _start_btn:
-		match _selected_mode:
-			0: _start_btn.text = "▶  START LOCAL MATCH"
-			1: _start_btn.text = "▶  PLAY AS RED vs AI"
-			2: _start_btn.text = "▶  PLAY AS BLUE vs AI"
-			3: _start_btn.text = "▶  OPEN LOBBY"
-			4: _start_btn.text = "▶  JOIN ROOM CODE"
+		btn.add_theme_stylebox_override("normal", _gow_btn_style(
+			accent.darkened(0.5) if sel else COLORS["btn_bg"], accent, sel))
+		btn.modulate = Color.WHITE if sel else Color(0.65, 0.68, 0.75)
 
 
 func _on_start_pressed() -> void:
-	if _status_lbl:
-		_status_lbl.text = ""
+	GameManager.selected_map = _selected_map
 
 	match _selected_mode:
-		0, 1, 2:
-			if NetworkManager:
-				NetworkManager.stop()
-			if GameManager:
-				GameManager.ai_mode       = (_selected_mode != 0)
-				GameManager.ai_plays_as   = 2 if _selected_mode == 1 else 1 if _selected_mode == 2 else 0
-				GameManager.ai_difficulty = _selected_difficulty
+		0: # Local PvP
+			GameManager.ai_mode = false
+			NetworkManager.is_online = false
 			play_requested.emit()
-			queue_free()
-
+		1: # vs AI (Human Red)
+			GameManager.ai_mode = true
+			GameManager.ai_plays_as = 2
+			GameManager.ai_difficulty = _selected_difficulty
+			NetworkManager.is_online = false
+			play_requested.emit()
+		2: # vs AI (Human Blue)
+			GameManager.ai_mode = true
+			GameManager.ai_plays_as = 1
+			GameManager.ai_difficulty = _selected_difficulty
+			NetworkManager.is_online = false
+			play_requested.emit()
 		3: # Host Online
-			if NetworkManager:
-				var err := NetworkManager.start_host(_host_chosen_role)
-				if err != "":
-					if _status_lbl: _status_lbl.text = "Error: " + err
-					return
-				var room_code := NetworkManager.get_room_code()
-				if _host_code_lbl:
-					_host_code_lbl.text = "YOUR ROOM CODE:  %s" % room_code
-				if _status_lbl:
-					_status_lbl.text = "Lobby Open! Share Room Code: %s\nWaiting for friend to enter code..." % room_code
-				_start_btn.disabled = true
-				_start_btn.text = "⏳ WAITING FOR FRIEND..."
-				if not NetworkManager.connected.is_connected(_on_net_connected):
-					NetworkManager.connected.connect(_on_net_connected)
-				if not NetworkManager.connection_failed.is_connected(_on_net_failed):
-					NetworkManager.connection_failed.connect(_on_net_failed)
-
+			GameManager.ai_mode = false
+			NetworkManager.is_online = true
+			var role: int = _host_chosen_role
+			if role == 0: role = 1 if (randf() < 0.5) else 2
+			NetworkManager.local_pid = role
+			if _status_lbl: _status_lbl.text = "HOSTING ROOM... WAITING FOR CLIENT TO JOIN"
+			NetworkManager.start_host()
+			play_requested.emit()
 		4: # Join Online
-			if NetworkManager:
-				var user_input := _code_edit.text.strip_edges() if _code_edit else ""
-				if user_input == "":
-					if _status_lbl: _status_lbl.text = "Please enter a Room Code!"
-					return
-				var target_ip := NetworkManager.code_to_ip(user_input)
-				var err := NetworkManager.start_join(user_input)
-				if err != "":
-					if _status_lbl: _status_lbl.text = "Error: " + err
-					return
-				if _status_lbl:
-					_status_lbl.text = "Connecting via Room Code '%s' (%s)..." % [user_input, target_ip]
-				_start_btn.disabled = true
-				_start_btn.text = "⏳ CONNECTING..."
-				if not NetworkManager.connected.is_connected(_on_net_connected):
-					NetworkManager.connected.connect(_on_net_connected)
-				if not NetworkManager.connection_failed.is_connected(_on_net_failed):
-					NetworkManager.connection_failed.connect(_on_net_failed)
-
-
-func _on_net_connected() -> void:
-	play_requested.emit()
-	queue_free()
-
-
-func _on_net_failed() -> void:
-	if _start_btn:
-		_start_btn.disabled = false
-		_start_btn.text = "▶ RETRY ROOM CODE"
-	if _status_lbl:
-		_status_lbl.text = "Connection Failed! Double-check the Room Code and try again."
+			GameManager.ai_mode = false
+			NetworkManager.is_online = true
+			var code := _code_edit.text.strip_edges() if _code_edit else ""
+			if code == "": code = "1050"
+			if _status_lbl: _status_lbl.text = "JOINING ROOM CODE '%s'..." % code
+			NetworkManager.save_last_code(code)
+			NetworkManager.start_client(code)
+			play_requested.emit()

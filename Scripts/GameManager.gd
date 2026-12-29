@@ -6,7 +6,7 @@ extends Node
 
 # --- Dimension state ---
 # is_3d_mode == true  -> State A (3D Ground-Walk. Red Soldier is powerful.)
-# is_3d_mode == false -> State B (2D Wall-Walk.   Blue Assassin is powerful.)
+# is_3d_mode == false -> State B (2D Wall-Walk.   Blue AEGIS 2D kit is powerful.)
 signal mode_changed(is_3d_mode)
 signal swap_incoming(next_is_3d_mode)   # fired warning_lead_time before a swap
 
@@ -43,6 +43,15 @@ var is_3d_mode: bool = true
 var ai_mode:       bool = false
 var ai_plays_as:   int  = 0
 var ai_difficulty: int  = 1
+
+# Chosen on the launch screen. Main.gd uses this index to build the same
+# layout in both dimensions; NetworkManager forwards it to online guests.
+var selected_map: int = 0
+const MAP_NAMES := ["CROSSFIRE", "CITADEL", "SWITCHBACK"]
+
+
+func get_map_name() -> String:
+	return MAP_NAMES[clampi(selected_map, 0, MAP_NAMES.size() - 1)]
 
 var timer: Timer
 var _warning_timer: Timer
@@ -157,17 +166,33 @@ func _play_state_change_cues(_is_3d_mode: bool) -> void:
 ## Weapons query this before firing, so an "unarmed" player simply can't shoot.
 func is_armed(player_id: int) -> bool:
 	if player_id == 1:
-		return is_3d_mode          # Red Soldier is armed in State A (3D).
-	return not is_3d_mode          # Blue Assassin is armed in State B (2D).
+		return is_3d_mode          # Iron Man is armed in State A (3D — AEGIS arsenal).
+	return not is_3d_mode          # Blue is armed in State B (2D — AEGIS 2D kit).
 
 
 func get_health(player_id: int) -> float:
 	return _health.get(player_id, 0.0)
 
 
-func apply_damage(target_id: int, amount: float) -> void:
+## `from_pos` = world position of the attacker/explosion (used by P2's AEGIS
+## shield kit to decide guard facing and field-impact direction). `kind` is the
+## weapon tag ("pulse", "beam", "melee", "bomb", ...).
+func apply_damage(target_id: int, amount: float, from_pos: Vector3 = Vector3.ZERO, kind: String = "") -> void:
 	if _is_over or not _health.has(target_id):
 		return
+	# 3D duels: the defending side (P2) carries the AEGIS shield kit. Every hit
+	# is offered to it first (Aegis Field absorb / guard / parry / evade i-frames).
+	if is_3d_mode and target_id == 2:
+		var sh := _live_p2_kit("aegis_shield_3d")
+		if sh != null and sh.has_method("receive_hit"):
+			amount = float(sh.call("receive_hit", amount, from_pos, kind))
+			if amount <= 0.0:
+				return
+		# Ant-Man size scaling: tiny Blue is evasive (42% damage), giant Blue is
+		# armoured (62% damage). Normal size is unchanged (1.0).
+		var an := _live_p2_kit("antman_powers_3d")
+		if an != null and an.has_method("incoming_mult"):
+			amount *= float(an.call("incoming_mult", kind))
 	_health[target_id] = clampf(_health[target_id] - amount, 0.0, max_health)
 	health_changed.emit(target_id, _health[target_id], max_health)
 	damage_dealt.emit(target_id, amount)
@@ -176,6 +201,21 @@ func apply_damage(target_id: int, amount: float) -> void:
 		rpc("_rpc_sync_health", target_id, _health[target_id])
 	if _health[target_id] <= 0.0:
 		_end_game(target_id)
+
+
+## Returns the shield / Ant-Man node owned by the CURRENT live P2 body — after a
+## body-hop the abandoned shell still sits in the group but must not soak hits.
+func _live_p2_kit(group_name: String) -> Node:
+	for n in get_tree().get_nodes_in_group(group_name):
+		if not is_instance_valid(n):
+			continue
+		var p = n.get("_player")
+		if p == null or not is_instance_valid(p):
+			continue
+		if bool(p.get("is_idle_clone")) or bool(p.get("_is_dead")):
+			continue
+		return n
+	return null
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -236,3 +276,22 @@ func _unhandled_input(event: InputEvent) -> void:
 		timer.stop()
 		_warning_timer.stop()
 		swap_dimension()
+
+
+# ── Micro-profiler (used by Main.gd --bench) ─────────────────────────────────
+# prof_add(key, t0) accumulates microseconds when prof_on; prof_line() renders
+# the totals sorted (milliseconds) so the bench hook can print per-system cost.
+var prof_on: bool = false
+var prof: Dictionary = {}
+
+func prof_add(k: String, t0: int) -> void:
+	if prof_on:
+		prof[k] = float(prof.get(k, 0.0)) + float(Time.get_ticks_usec() - t0)
+
+func prof_line() -> String:
+	var ks: Array = prof.keys()
+	ks.sort_custom(func(a, b): return float(prof[a]) > float(prof[b]))
+	var parts: Array = []
+	for k in ks:
+		parts.append(str(k) + "=" + str(snappedf(float(prof[k]) / 1000.0, 0.01)))
+	return " ".join(parts)

@@ -6,10 +6,12 @@ class_name SkeletonBuilder
 ## No animation logic lives here — only construction.
 
 const _DataScript = preload("res://Scripts/HumanData.gd")
+const _IronManScript = preload("res://Scripts/IronManSuit.gd")
 
 var joints: Dictionary = {}
 var rig: Node3D
 var hand_r: Node3D
+var suit: Node3D = null
 
 static var _mat_cache: Dictionary = {}
 
@@ -18,6 +20,14 @@ func build(data: Resource, weapon_factory: Node) -> void:
 	rig = Node3D.new()
 	rig.name = "Rig"
 	add_child(rig)
+
+	# Iron Man (Player 1): build the armoured suit on the same joint hierarchy.
+	if data.get("is_iron_man"):
+		suit = _IronManScript.new()
+		suit.name = "IronManSuit"
+		add_child(suit)
+		suit.call("build", self, data, weapon_factory)
+		return
 
 	var skin  := _mat(data.team_color, 0.1, 0.55)
 	var dark  := _mat(data.team_color.darkened(0.5), 0.15, 0.65)
@@ -39,6 +49,11 @@ func build(data: Resource, weapon_factory: Node) -> void:
 	var torso := _joint("torso", spine, Vector3(0, 0.22, 0))
 	_box(torso, Vector3(0.44, 0.32, 0.24), Vector3(0, 0.16, 0), skin)
 	_box(torso, Vector3(0.3, 0.4, 0.15),   Vector3(0, 0.15, 0.18), gear)  # backpack
+	# Glowing chest power core
+	_sphere(torso, 0.06, Vector3(0, 0.20, -0.13), eyes)
+	# Shoulder armor pauldrons
+	_box(torso, Vector3(0.16, 0.14, 0.22), Vector3(-0.28, 0.28, 0), gear)
+	_box(torso, Vector3(0.16, 0.14, 0.22), Vector3(0.28, 0.28, 0),  gear)
 	_sphere(torso, 0.08, Vector3(-0.26, 0.26, 0), dark)
 	_sphere(torso, 0.08, Vector3(0.26, 0.26, 0),  dark)
 
@@ -46,10 +61,12 @@ func build(data: Resource, weapon_factory: Node) -> void:
 	var neck := _joint("neck", torso, Vector3(0, 0.32, 0))
 	_cyl(neck, 0.06, 0.12, Vector3(0, 0.06, 0), skin)
 
-	# Head + visor + eyes
+	# Head + sleek visor + eyes
 	var head := _joint("head", neck, Vector3(0, 0.12, 0))
 	_sphere(head, 0.15,  Vector3(0, 0.15, 0), skin)
-	_box(head,   Vector3(0.22, 0.08, 0.06), Vector3(0, 0.17, -0.13), gear)
+	_box(head,   Vector3(0.24, 0.10, 0.08), Vector3(0, 0.17, -0.11), gear)
+	# Glowing visor bar
+	_box(head,   Vector3(0.22, 0.05, 0.04), Vector3(0, 0.17, -0.15), eyes)
 	_sphere(head, 0.025, Vector3(-0.06, 0.17, -0.16), eyes)
 	_sphere(head, 0.025, Vector3(0.06,  0.17, -0.16), eyes)
 

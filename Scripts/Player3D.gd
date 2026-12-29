@@ -844,23 +844,73 @@ func _physics_process_prof(delta: float) -> void:
 
 
 # ── NetBus input / authority intent handlers ──────────────────────────────────
-func _on_netbus_input(_t: String, payload: Dictionary, _sender_peer: int, envelope: Dictionary) -> void:
-	if is_local or is_idle_clone:
+## Whitelist + bounds validation for client-authored virtual inputs (Step 2).
+func _sanitize_net_input(raw: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	var pos_keys := ["move"]
+	for k in pos_keys:
+		if raw.has(k) and raw[k] is Vector2:
+			var v: Vector2 = raw[k]
+			out[k] = Vector2(clampf(v.x, -1.5, 1.5), clampf(v.y, -1.5, 1.5))
+	var vec3_keys := ["aim_dir"]
+	for k in vec3_keys:
+		if raw.has(k) and raw[k] is Vector3:
+			out[k] = (raw[k] as Vector3).limit_length(1.0)
+	var bool_keys := ["run", "crouch", "prone", "jump", "fly_toggle", "fly", "lmb", "rmb",
+		"flame", "melee", "upper", "guard", "dodge", "dodge_back", "field", "drift"]
+	for k in bool_keys:
+		if raw.has(k):
+			out[k] = bool(raw[k])
+	var float_keys := ["rise", "sink", "cam_yaw"]
+	for k in float_keys:
+		if raw.has(k):
+			var f := float(raw[k])
+			if is_nan(f) or is_inf(f): f = 0.0
+			out[k] = clampf(f, -1000.0, 1000.0)
+	for k in ["press", "ant"]:
+		if raw.has(k) and str(raw[k]).length() <= 24:
+			out[k] = str(raw[k])
+	if raw.has("body_hop"):
+		out["body_hop"] = clampi(int(raw["body_hop"]), 0, 9)
+	if raw.has("weapon"):
+		out["weapon"] = clampi(int(raw["weapon"]), -1, 9)
+	if raw.has("seq"):
+		out["seq"] = int(raw["seq"])
+	var one_shots := ["implant_clone", "glue_wall", "clone_pos"]
+	for k in one_shots:
+		if raw.has(k) and raw[k] is Vector3:
+			var p: Vector3 = raw[k]
+			out[k] = Vector3(clampf(p.x, -13.0, 13.0), clampf(p.y, -2.0, 12.0), clampf(p.z, -13.0, 13.0))
+	return out
+
+
+func _valid_net_actor(sender_peer: int, envelope: Dictionary) -> bool:
+	if not NetworkManager or not NetworkManager.is_server_authority():
+		return false
+	if int(envelope.get("pid", -1)) != player_id:
+		return false
+	if NetworkManager.is_online and NetworkManager.get_pid_for_peer(sender_peer) != player_id:
+		return false
+	return true
+
+
+func _on_netbus_input(_t: String, payload: Dictionary, sender_peer: int, envelope: Dictionary) -> void:
+	if is_local or is_idle_clone or not _valid_net_actor(sender_peer, envelope):
 		return
 	var pid := int(payload.get("pid", int(envelope.get("pid", -1))))
 	if pid != player_id:
 		return
 	if payload.get("inp", {}) is Dictionary:
-		_net_inp = payload["inp"]
+		_net_inp = _sanitize_net_input(payload["inp"] as Dictionary)
 
 
-func _on_netbus_clone_plant(_t: String, payload: Dictionary, _sender_peer: int, envelope: Dictionary) -> void:
-	if is_idle_clone or not NetworkManager.is_server_authority():
+func _on_netbus_clone_plant(_t: String, payload: Dictionary, sender_peer: int, envelope: Dictionary) -> void:
+	if is_idle_clone or not _valid_net_actor(sender_peer, envelope):
 		return
 	if int(payload.get("pid", int(envelope.get("pid", -1)))) != player_id:
 		return
 	var pos = payload.get("pos", null)
-	if pos is Vector3:
+	if pos is Vector3 and (pos as Vector3).distance_to(global_position) <= 12.0:
 		_implant_clone_at(pos)
 
 
@@ -885,9 +935,19 @@ func _remote_anim(delta: float) -> void:
 func apply_net_state(pos: Vector3, vel: Vector3, vis_yaw: float) -> void:
 	if not is_inside_tree() or is_multiplayer_authority():
 		return
-	_snap_pos = pos
-	_snap_vel = vel
-	_snap_yaw = vis_yaw
+	if not (pos is Vector3) or not (vel is Vector3):
+		return
+	# Step 2: arena bounds + velocity + teleport sanity clamp.
+	var p := Vector3(clampf(pos.x, -13.0, 13.0), clampf(pos.y, -2.0, 26.0), clampf(pos.z, -13.0, 13.0))
+	var v: Vector3 = vel
+	if v.length() > 60.0:
+		v = v.normalized() * 60.0
+	var d := p - global_position
+	if d.length() > 12.0:
+		p = global_position + d.normalized() * 12.0
+	_snap_pos = p
+	_snap_vel = v
+	_snap_yaw = clampf(float(vis_yaw), -1000.0, 1000.0)
 	_snap_valid = true
 
 
@@ -903,6 +963,12 @@ func _apply_snapshot_transform(delta: float) -> void:
 
 @rpc("any_peer", "unreliable_ordered")
 func _net_sync(pos: Vector3, vel: Vector3, vis_yaw: float) -> void:
+	if not is_inside_tree() or is_multiplayer_authority():
+		return
+	if NetworkManager and NetworkManager.is_online:
+		var sender := multiplayer.get_remote_sender_id()
+		if sender != 1 and NetworkManager.get_pid_for_peer(sender) != player_id:
+			return
 	apply_net_state(pos, vel, vis_yaw)
 
 # ====================================================================

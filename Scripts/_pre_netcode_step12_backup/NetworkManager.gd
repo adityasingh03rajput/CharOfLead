@@ -1,0 +1,566 @@
+extends Node
+## NetworkManager — transport-agnostic NetBus + 2-player P2P compatibility.
+## Default transport is WebSocket/relay (unchanged MainMenu flow). ENet (UDP) is
+## implemented for --server / --client=ip:port; WebRTC attaches via a signaling hook.
+## Gameplay RPC payload schemas are untouched. NetBus carries typed envelopes:
+##   {"t": message_type, "s": tick, "pid": sender_player_id, "d": payload}
+
+signal connected
+signal connection_failed
+signal peer_disconnected
+signal peer_left(pid: int, peer_id: int)
+signal roster_changed(roster: Array)
+signal netbus_message(type: String, payload: Dictionary, sender_peer: int, envelope: Dictionary)
+
+const DEFAULT_PORT := 7777
+const DEFAULT_CLOUD_SERVER := "wss://sam3.onrender.com"
+const MAX_PLAYERS := 32
+
+var is_online:       bool = false
+var is_host:         bool = false
+var is_game_started: bool = false
+var _local_pid:      int  = 1    ## player id of this peer (1=Red, 2=Blue, 3..32=extra)
+var remote_peer_id:  int  = 0    ## legacy 2P shortcut
+var current_room_code: String = ""
+
+var transport: String = "websocket"  ## "websocket" | "enet" | "webrtc"
+var server_port: int = DEFAULT_PORT
+var net_tick: int = 0
+
+# Authoritative roster: pid <-> Godot MultiplayerAPI peer_id.
+var _roster: Dictionary = {}       # pid (int) -> peer_id (int)
+var _peer_to_pid: Dictionary = {}  # peer_id (int) -> pid (int)
+var _next_pid: int = 2
+var _netbus_handlers: Dictionary = {}
+
+
+func _process(_delta: float) -> void:
+	if is_online:
+		net_tick += 1
+
+
+## Player id of this peer. A function so Player3D can use
+## `NetworkManager.local_pid() == player_id` for its `is_local` check.
+func local_pid() -> int:
+	return _local_pid
+
+
+func set_local_pid(pid: int) -> void:
+	_local_pid = clampi(pid, 1, MAX_PLAYERS)
+
+
+# ── NetBus envelope + authority API ───────────────────────────────────────────
+
+func make_envelope(t: String, payload: Dictionary = {}, pid: int = -1) -> Dictionary:
+	return {"t": t, "s": net_tick, "pid": _local_pid if pid < 0 else pid, "d": payload}
+
+
+## Sorted [{pid: int, peer_id: int}, ...]. Offline returns the local 2-player set
+## so Main.gd can spawn both fighters identically in solo / split-screen / probe runs.
+func get_roster() -> Array:
+	if not is_online or _roster.is_empty():
+		return [{"pid": 1, "peer_id": 1}, {"pid": 2, "peer_id": 1}]
+	var out: Array = []
+	for pid in _roster.keys():
+		out.append({"pid": int(pid), "peer_id": int(_roster[pid])})
+	out.sort_custom(func(a, b): return int(a["pid"]) < int(b["pid"]))
+	return out
+
+
+func get_peer_for_pid(pid: int) -> int:
+	return int(_roster.get(pid, 1))
+
+
+func get_pid_for_peer(peer_id: int) -> int:
+	return int(_peer_to_pid.get(peer_id, -1))
+
+
+## Godot MultiplayerAPI authority for a player's body/input: the peer that owns
+## `pid` in the roster (host for AI/bots and its own pid; the joining client for its pid).
+func get_authority_peer(pid: int) -> int:
+	if not is_online:
+		return 1
+	if _roster.has(pid):
+		return int(_roster[pid])
+	if pid == _local_pid:
+		return multiplayer.get_unique_id()
+	return 1
+
+
+## True when this machine is the body/input authority for `pid` (defaults to local_pid).
+func is_authority(pid: int = -1) -> bool:
+	if not is_online:
+		return true
+	var p := _local_pid if pid < 0 else pid
+	return get_authority_peer(p) == multiplayer.get_unique_id()
+
+
+## The room/server authority (always MultiplayerAPI peer 1 for WS/ENet/WebRTC host).
+func get_server_peer() -> int:
+	return 1
+
+
+func is_server_authority() -> bool:
+	return is_host or not is_online
+
+
+## Send a typed NetBus envelope to the room/server authority (peer 1).
+## On the host this dispatches locally; on a client it goes over the active transport.
+func send_to_authority(t: String, payload: Dictionary = {}, pid: int = -1) -> bool:
+	return send_to_peer(get_server_peer(), t, payload, pid)
+
+
+## Send a typed NetBus envelope to every connected remote peer.
+func broadcast(t: String, payload: Dictionary = {}, pid: int = -1) -> void:
+	if not is_online or multiplayer.multiplayer_peer == null:
+		return
+	var env := make_envelope(t, payload, pid)
+	for peer_id in multiplayer.get_peers():
+		rpc_id(int(peer_id), "_rpc_netbus", env)
+
+
+## Host convenience: broadcast only to clients.
+func send_to_clients(t: String, payload: Dictionary = {}, pid: int = -1) -> void:
+	if is_host:
+		broadcast(t, payload, pid)
+
+
+func send_to_peer(peer_id: int, t: String, payload: Dictionary = {}, pid: int = -1) -> bool:
+	if peer_id <= 0:
+		return false
+	if not is_online or multiplayer.multiplayer_peer == null:
+		return false
+	var env := make_envelope(t, payload, pid)
+	if peer_id == multiplayer.get_unique_id():
+		_dispatch_netbus(env, peer_id)
+		return true
+	rpc_id(peer_id, "_rpc_netbus", env)
+	return true
+
+
+func register_handler(t: String, cb: Callable) -> void:
+	_netbus_handlers[t] = cb
+
+
+func unregister_handler(t: String) -> void:
+	_netbus_handlers.erase(t)
+
+
+func is_registered_netbus_handler(t: String) -> bool:
+	return _netbus_handlers.has(t)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_netbus(envelope: Dictionary) -> void:
+	_dispatch_netbus(envelope, multiplayer.get_remote_sender_id())
+
+
+func _dispatch_netbus(envelope: Dictionary, sender_peer: int) -> void:
+	if not (envelope is Dictionary) or not envelope.has("t"):
+		return
+	var t := str(envelope["t"])
+	var payload: Dictionary = envelope.get("d", {}) if envelope.get("d", {}) is Dictionary else {}
+	if t == "roster" and not is_host:
+		var incoming: Array = payload.get("roster", [])
+		if incoming is Array:
+			_roster.clear()
+			_peer_to_pid.clear()
+			for entry in incoming:
+				if entry is Dictionary and entry.has("pid") and entry.has("peer_id"):
+					_register_pid(int(entry["pid"]), int(entry["peer_id"]), false)
+	if "--netbus-debug" in OS.get_cmdline_user_args() or "--netbus-debug" in OS.get_cmdline_args():
+		print("[NETBUS] t=%s s=%d pid=%d from=%d is_host=%s roster=%s" % [t, int(envelope.get("s", -1)), int(envelope.get("pid", -1)), sender_peer, str(is_host), str(get_roster())])
+	netbus_message.emit(t, payload, sender_peer, envelope)
+	if _netbus_handlers.has(t):
+		var cb: Callable = _netbus_handlers[t]
+		if cb.is_valid():
+			cb.call(t, payload, sender_peer, envelope)
+
+
+# ── Roster bookkeeping ────────────────────────────────────────────────────────
+
+func _register_pid(pid: int, peer_id: int, emit_signal: bool = true) -> void:
+	if pid <= 0 or peer_id <= 0:
+		return
+	_roster[pid] = peer_id
+	_peer_to_pid[peer_id] = pid
+	if emit_signal:
+		roster_changed.emit(get_roster())
+
+
+func allocate_pid(peer_id: int) -> int:
+	if _peer_to_pid.has(peer_id):
+		return int(_peer_to_pid[peer_id])
+	if _next_pid > MAX_PLAYERS:
+		return -1
+	var pid := _next_pid
+	_next_pid += 1
+	_register_pid(pid, peer_id)
+	return pid
+
+
+func _assign_role_to_peer(peer_id: int, pid: int, map_id: int = 0) -> void:
+	remote_peer_id = peer_id
+	# Legacy RPC kept intact: 2P clients/Main.gd still receive the same payload.
+	rpc_id(peer_id, "_rpc_assign_role", pid, map_id)
+	# NetBus roster keeps every peer's pid <-> peer_id map in sync for N players.
+	broadcast("roster", {"roster": get_roster(), "server_pid": _local_pid, "map": map_id})
+
+
+# ── Transport factory (clean hooks: websocket / enet / webrtc) ────────────────
+
+func set_transport(kind: String) -> void:
+	var k := kind.strip_edges().to_lower()
+	if k in ["websocket", "ws", "wss"]:
+		transport = "websocket"
+	elif k == "enet":
+		transport = "enet"
+	elif k in ["webrtc", "web_rtc"]:
+		transport = "webrtc"
+
+
+func is_websocket() -> bool: return transport == "websocket"
+func is_enet() -> bool: return transport == "enet"
+func is_webrtc() -> bool: return transport == "webrtc"
+
+
+## Returns {"peer": MultiplayerPeer|null, "port": int, "error": String}.
+func _create_peer(kind: String, is_server: bool, target: String = "", port: int = DEFAULT_PORT) -> Dictionary:
+	set_transport(kind)
+	if transport == "webrtc":
+		return {"peer": null, "port": port, "error": "WebRTC requires a signaling-provided WebRTCMultiplayerPeer; call attach_webrtc_peer()."}
+
+	var peer: MultiplayerPeer
+	var err: int
+	if transport == "enet":
+		var ep := ENetMultiplayerPeer.new()
+		if is_server:
+			err = ep.create_server(port, MAX_PLAYERS, 1, 0, 0)
+			if err != OK:
+				for alt_port in range(port + 1, port + 11):
+					err = ep.create_server(alt_port, MAX_PLAYERS, 1, 0, 0)
+					if err == OK:
+						port = alt_port
+						break
+		else:
+			err = ep.create_client(target, port, 1, 0, 0)
+		if err != OK:
+			return {"peer": null, "port": port, "error": "ENet %s failed (error %d)" % ["server" if is_server else "client", err]}
+		peer = ep
+	else:
+		var wp := WebSocketMultiplayerPeer.new()
+		if is_server:
+			err = wp.create_server(port)
+			if err != OK:
+				for alt_port in range(7778, 7788):
+					err = wp.create_server(alt_port)
+					if err == OK:
+						port = alt_port
+						break
+			if err != OK:
+				return {"peer": null, "port": port, "error": "Port occupied by another process. Please close previous instances."}
+		else:
+			var url := _resolve_ws_url(target, port)
+			err = wp.create_client(url)
+			if err != OK:
+				return {"peer": null, "port": port, "error": "Cannot connect to %s" % url}
+		peer = wp
+	return {"peer": peer, "port": port, "error": ""}
+
+
+func _resolve_ws_url(raw: String, port: int) -> String:
+	var s := raw.strip_edges()
+	if s.begins_with("ws://") or s.begins_with("wss://"):
+		return s
+	if s.contains("onrender.com") or s.contains("playit.gg") or s.contains("ngrok.io"):
+		return "wss://%s" % s.trim_prefix("https://").trim_prefix("http://")
+	if s.to_lower() in ["local", "localhost", "127.0.0.1", "0", "me"]:
+		return "ws://127.0.0.1:%d" % port
+	if s.contains("."):
+		return "ws://%s:%d" % [s, port]
+	return "%s?room=%s" % [DEFAULT_CLOUD_SERVER, s]
+
+
+## WebRTC hook: pass a WebRTCMultiplayerPeer built by your signaling layer.
+func attach_webrtc_peer(peer: WebRTCMultiplayerPeer, room_code: String = "") -> String:
+	stop()
+	set_transport("webrtc")
+	multiplayer.multiplayer_peer = peer
+	_connect_multiplayer_signals()
+	is_online = true
+	is_host   = false
+	current_room_code = room_code
+	net_tick = 0
+	return ""
+
+
+func _connect_multiplayer_signals() -> void:
+	if not multiplayer.peer_connected.is_connected(_on_peer_connected):
+		multiplayer.peer_connected.connect(_on_peer_connected)
+	if not multiplayer.peer_disconnected.is_connected(_on_peer_disconnected):
+		multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	if not multiplayer.connected_to_server.is_connected(_on_connected_to_server):
+		multiplayer.connected_to_server.connect(_on_connected_to_server)
+	if not multiplayer.connection_failed.is_connected(_on_connection_failed):
+		multiplayer.connection_failed.connect(_on_connection_failed)
+
+
+# ── Start / join / stop ───────────────────────────────────────────────────────
+
+## Start a server. kind: "websocket" | "enet". chosen_role applies to WebSocket host.
+func start_server(kind: String = "websocket", chosen_role: int = 0, port: int = DEFAULT_PORT, room_code: String = "") -> String:
+	stop()
+	if room_code.strip_edges() != "":
+		current_room_code = room_code.strip_edges()
+	else:
+		generate_random_room_code()
+	_local_pid = (randi_range(1, 2) if chosen_role == 0 else chosen_role) if kind == "websocket" and chosen_role in [1, 2] else 1
+	var created := _create_peer(kind, true, "", port)
+	if created["error"] != "":
+		return created["error"]
+	multiplayer.multiplayer_peer = created["peer"]
+	server_port = int(created["port"])
+	_connect_multiplayer_signals()
+	is_online = true
+	is_host   = true
+	net_tick  = 0
+	_roster.clear()
+	_peer_to_pid.clear()
+	_next_pid = 2 if _local_pid == 1 else 1
+	_register_pid(_local_pid, multiplayer.get_unique_id(), false)
+	return ""
+
+
+## Start as WebSocket host (MainMenu compatibility wrapper).
+func start_host(chosen_role: int = 0, port: int = DEFAULT_PORT) -> String:
+	return start_server("websocket", chosen_role, port)
+
+
+## Connect as a client. kind "enet" takes ip:port; "websocket" takes code/IP/URL.
+func connect_client(kind: String, target: String, port: int = DEFAULT_PORT, room_code: String = "") -> String:
+	stop()
+	save_last_code(target)
+	var created := _create_peer(kind, false, target, port)
+	if created["error"] != "":
+		return created["error"]
+	multiplayer.multiplayer_peer = created["peer"]
+	_connect_multiplayer_signals()
+	is_online      = true
+	is_host        = false
+	remote_peer_id = 1
+	current_room_code = room_code if room_code.strip_edges() != "" else target.strip_edges()
+	net_tick = 0
+	_roster.clear()
+	_peer_to_pid.clear()
+	return ""
+
+
+## Join by Room Code (MainMenu compatibility wrapper).
+func start_join(code_or_ip: String, port: int = DEFAULT_PORT) -> String:
+	return connect_client("websocket", code_or_ip, port)
+
+
+## Alias used by MainMenu.gd's join button.
+func start_client(code_or_ip: String, port: int = DEFAULT_PORT) -> String:
+	return start_join(code_or_ip, port)
+
+
+func stop() -> void:
+	is_online       = false
+	is_host         = false
+	is_game_started = false
+	remote_peer_id  = 0
+	transport       = "websocket"
+	net_tick        = 0
+	_roster.clear()
+	_peer_to_pid.clear()
+	_next_pid = 2
+	if multiplayer:
+		if multiplayer.peer_connected.is_connected(_on_peer_connected):
+			multiplayer.peer_connected.disconnect(_on_peer_connected)
+		if multiplayer.peer_disconnected.is_connected(_on_peer_disconnected):
+			multiplayer.peer_disconnected.disconnect(_on_peer_disconnected)
+		if multiplayer.connected_to_server.is_connected(_on_connected_to_server):
+			multiplayer.connected_to_server.disconnect(_on_connected_to_server)
+		if multiplayer.connection_failed.is_connected(_on_connection_failed):
+			multiplayer.connection_failed.disconnect(_on_connection_failed)
+		if multiplayer.multiplayer_peer:
+			multiplayer.multiplayer_peer.close()
+			multiplayer.multiplayer_peer = null
+
+
+func generate_random_room_code() -> String:
+	current_room_code = "%06d" % randi_range(100000, 999999)
+	return current_room_code
+
+
+static func save_last_code(code: String) -> void:
+	var f := FileAccess.open("user://last_room_code.txt", FileAccess.WRITE)
+	if f:
+		f.store_string(code)
+		f.close()
+
+
+static func load_last_code() -> String:
+	if FileAccess.file_exists("user://last_room_code.txt"):
+		var f := FileAccess.open("user://last_room_code.txt", FileAccess.READ)
+		if f:
+			var c := f.get_as_text().strip_edges()
+			f.close()
+			return c
+	return ""
+
+
+func get_local_ip() -> String:
+	for addr in IP.get_local_addresses():
+		if addr.begins_with("169.254.") or addr.begins_with("127."):
+			continue
+		if addr.begins_with("192.168.") or addr.begins_with("10.") or addr.begins_with("172."):
+			return addr
+	return "127.0.0.1"
+
+
+func get_room_code() -> String:
+	if current_room_code != "":
+		return current_room_code
+	return generate_random_room_code()
+
+
+# ── Room Code Encoding / Decoding (unchanged) ─────────────────────────────────
+
+static func ip_to_code(ip: String) -> String:
+	var parts := ip.split(".")
+	if parts.size() == 4:
+		var b0 := parts[0].to_int()
+		var b1 := parts[1].to_int()
+		var b2 := parts[2].to_int()
+		var b3 := parts[3].to_int()
+		if b0 == 192 and b1 == 168:
+			return "%d%03d" % [b2, b3]
+		var val: int = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+		return _int_to_base36(val)
+	return ip
+
+
+static func code_to_ip(code: String) -> String:
+	var clean := code.strip_edges().to_upper()
+	if clean in ["", "LOCAL", "LOCALHOST", "127.0.0.1", "0", "ME"]:
+		return "127.0.0.1"
+	if clean.contains("."):
+		return clean
+	if clean.is_valid_int() and clean.length() <= 6:
+		var val := clean.to_int()
+		var b2 := val / 1000
+		var b3 := val % 1000
+		var prefix := "192.168."
+		for addr in IP.get_local_addresses():
+			if addr.begins_with("169.254.") or addr.begins_with("127."):
+				continue
+			if addr.begins_with("192.168."):
+				break
+			elif addr.contains("."):
+				var p := addr.split(".")
+				prefix = "%s.%s." % [p[0], p[1]]
+				break
+		return "%s%d.%d" % [prefix, b2, b3]
+
+	var int_val := _base36_to_int(clean)
+	if int_val > 0:
+		var b0 := (int_val >> 24) & 0xFF
+		var b1 := (int_val >> 16) & 0xFF
+		var b2 := (int_val >> 8) & 0xFF
+		var b3 := int_val & 0xFF
+		return "%d.%d.%d.%d" % [b0, b1, b2, b3]
+
+	return "127.0.0.1"
+
+
+static func _int_to_base36(val: int) -> String:
+	const CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	if val <= 0: return "0"
+	var res := ""
+	while val > 0:
+		res = CHARS[val % 36] + res
+		val /= 36
+	return res
+
+
+static func _base36_to_int(code: String) -> int:
+	const CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	var val := 0
+	for i in code.length():
+		var ch = code[i]
+		var idx := CHARS.find(ch)
+		if idx == -1: return 0
+		val = val * 36 + idx
+	return val
+
+
+# ── Legacy 2P signals / RPCs (payload schemas unchanged) ──────────────────────
+
+func _on_peer_connected(id: int) -> void:
+	if is_host:
+		var pid := allocate_pid(id)
+		_assign_role_to_peer(id, pid, GameManager.selected_map)
+	connected.emit()
+
+
+func _on_connected_to_server() -> void:
+	pass
+
+
+func _on_connection_failed() -> void:
+	is_online = false
+	connection_failed.emit()
+
+
+func _on_peer_disconnected(id: int) -> void:
+	if remote_peer_id == id:
+		remote_peer_id = 0
+	var pid := get_pid_for_peer(id)
+	if pid != -1:
+		_roster.erase(pid)
+		_peer_to_pid.erase(id)
+		roster_changed.emit(get_roster())
+		peer_left.emit(pid, id)
+	if is_host:
+		broadcast("peer_left", {"pid": pid, "peer_id": id})
+	peer_disconnected.emit()
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_assign_role(pid: int, map_id: int = 0) -> void:
+	set_local_pid(pid)
+	GameManager.selected_map = map_id
+	var own_peer := multiplayer.get_unique_id()
+	_roster.clear()
+	_peer_to_pid.clear()
+	_register_pid(pid, own_peer, false)
+	connected.emit()
+	send_to_authority("hello", {"room": current_room_code})
+
+
+signal client_ready_for_sync(peer_id: int)
+
+
+## Called by Main.gd on both peers after _start_game() completes building scenes.
+func notify_client_ready() -> void:
+	if not is_online: return
+	if is_host:
+		pass
+	else:
+		rpc_id(1, "_rpc_client_ready")
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_client_ready() -> void:
+	if is_host:
+		is_game_started = true
+		client_ready_for_sync.emit(remote_peer_id)
+		for peer_id in multiplayer.get_peers():
+			rpc_id(int(peer_id), "_rpc_start_match")
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_start_match() -> void:
+	is_game_started = true

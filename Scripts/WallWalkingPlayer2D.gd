@@ -649,8 +649,21 @@ func _on_game_over(winner_id: int) -> void:
 @rpc("any_peer", "unreliable_ordered")
 func _net_sync(pos: Vector2, vel: Vector2) -> void:
 	if not is_inside_tree() or is_multiplayer_authority(): return
-	_net_target_pos = pos
-	_net_target_vel = vel
+	if not (pos is Vector2) or not (vel is Vector2): return
+	if NetworkManager and NetworkManager.is_online:
+		var sender := multiplayer.get_remote_sender_id()
+		if sender != 1 and NetworkManager.get_pid_for_peer(sender) != player_id:
+			return
+	# Step 2: map bounds + velocity + teleport sanity clamp.
+	var p := Vector2(clampf(pos.x, -420.0, 420.0), clampf(pos.y, -420.0, 420.0))
+	var v: Vector2 = vel
+	if v.length() > 900.0:
+		v = v.normalized() * 900.0
+	var d := p - global_position
+	if d.length() > 120.0:
+		p = global_position + d.normalized() * 120.0
+	_net_target_pos = p
+	_net_target_vel = v
 
 
 func _physics_process(delta: float) -> void:

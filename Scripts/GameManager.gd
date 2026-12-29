@@ -41,6 +41,13 @@ func spawn_bomb_networked(spawn_pos: Vector3, vel: Vector3, ang: Vector3, pid: i
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_sync_spawn_bomb(spawn_pos: Vector3, vel: Vector3, ang: Vector3, pid: int) -> void:
 	if not is_inside_tree(): return
+	var nm = get_node_or_null("/root/NetworkManager")
+	if nm and nm.is_online and multiplayer.get_remote_sender_id() != 1:
+		return
+	if pid < 1 or pid > MAX_PLAYERS: return
+	if absf(spawn_pos.x) > 20.0 or absf(spawn_pos.z) > 20.0 or spawn_pos.y < -2.0 or spawn_pos.y > 25.0:
+		return
+	if vel.length() > 60.0: return
 	bomb_spawned.emit(spawn_pos, vel, ang, pid)
 
 @export var min_swap_time: float = 15.0
@@ -82,6 +89,44 @@ var _health: Dictionary = {1: 100.0, 2: 100.0}   # pid -> hp (1..MAX_PLAYERS)
 var _scores: Dictionary = {}                      # pid -> kills
 var _is_over: bool = false
 var _last_winner: int = -1
+
+# Step 2: authority-side anti-cheat validation.
+const MAX_NET_DAMAGE := 60.0
+const DMG_WINDOW_MSEC := 500
+const DMG_MAX_PER_WINDOW := 20
+const MAX_NET_WALL_DAMAGE := 200.0
+var _dmg_rate: Dictionary = {}    # pid -> [window_start_msec, count]
+
+func _check_dmg_rate(pid: int) -> bool:
+	var now := Time.get_ticks_msec()
+	var rec: Array = _dmg_rate.get(pid, [0, 0])
+	if now - int(rec[0]) >= DMG_WINDOW_MSEC:
+		rec = [now, 1]
+	else:
+		rec[1] = int(rec[1]) + 1
+	_dmg_rate[pid] = rec
+	return int(rec[1]) <= DMG_MAX_PER_WINDOW
+
+## True only on the authority, with an envelope pid matching the sender's roster pid.
+func _validate_net_actor(sender_peer: int, env: Dictionary, claimed_pid: int) -> bool:
+	if claimed_pid <= 0 or claimed_pid > MAX_PLAYERS:
+		return false
+	var nm = get_node_or_null("/root/NetworkManager")
+	if nm == null or not nm.is_server_authority():
+		return false
+	if int(env.get("pid", -1)) != claimed_pid:
+		return false
+	if nm.is_online and nm.get_pid_for_peer(sender_peer) != claimed_pid:
+		return false
+	return true
+
+func _body_pos_for_pid(pid: int) -> Vector3:
+	var main := get_tree().root.get_node_or_null("Main")
+	if main and main.has_method("_node_for_pid_3d"):
+		var b = main.call("_node_for_pid_3d", pid)
+		if b and is_instance_valid(b):
+			return b.global_position
+	return Vector3.ZERO
 
 
 func _ready() -> void:
@@ -214,7 +259,8 @@ func apply_round_snapshot(snap: Dictionary) -> void:
 		var hp := clampf(float(hp_map[pid]), 0.0, max_health)
 		var prev := float(_health.get(p, hp))
 		_health[p] = hp
-		_scores[p] = int(sc_map.get(p, 0))
+		if sc_map.has(p):
+			_scores[p] = clampi(int(sc_map[p]), 0, 9999)
 		if prev != hp:
 			health_changed.emit(p, hp, max_health)
 		if prev > 0.0 and hp <= 0.0:
@@ -366,17 +412,24 @@ func apply_damage(target_pid: int, amount: float, source_pid: Variant = -1, weap
 	_apply_damage_authoritative(target_pid, amount, src_pid, wpn, origin)
 
 
-func _on_netbus_damage(_t: String, payload: Dictionary, _sender_peer: int, _env: Dictionary) -> void:
-	var nm = get_node_or_null("/root/NetworkManager")
-	if nm and not nm.is_server_authority():
+func _on_netbus_damage(_t: String, payload: Dictionary, sender_peer: int, env: Dictionary) -> void:
+	var src := int(payload.get("source", -1))
+	if not _validate_net_actor(sender_peer, env, src):
 		return
-	_apply_damage_authoritative(
-		clampi(int(payload.get("target", 0)), 1, MAX_PLAYERS),
-		float(payload.get("amount", 0.0)),
-		int(payload.get("source", -1)),
-		str(payload.get("weapon", "")),
-		payload.get("from", Vector3.ZERO) if payload.get("from", Vector3.ZERO) is Vector3 else Vector3.ZERO
-	)
+	var target_pid := int(payload.get("target", 0))
+	var amount := float(payload.get("amount", 0.0))
+	if target_pid < 1 or target_pid > MAX_PLAYERS or target_pid == src or not _health.has(target_pid):
+		return
+	if (target_pid % 2) == (src % 2):
+		return
+	if amount <= 0.0 or amount > MAX_NET_DAMAGE or not _check_dmg_rate(src):
+		return
+	var from_pos = payload.get("from", Vector3.ZERO)
+	if not (from_pos is Vector3):
+		from_pos = Vector3.ZERO
+	if (from_pos as Vector3).distance_to(_body_pos_for_pid(src)) > 60.0:
+		return
+	_apply_damage_authoritative(target_pid, amount, src, str(payload.get("weapon", "")), from_pos)
 
 
 func _apply_damage_authoritative(target_pid: int, amount: float, source_pid: int, weapon: String, from_pos: Vector3) -> void:
@@ -434,9 +487,14 @@ func _live_p2_kit(group_name: String) -> Node:
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_sync_health(pid: int, hp: float) -> void:
 	if not is_inside_tree() or _is_over: return
-	_health[pid] = hp
-	health_changed.emit(pid, hp, max_health)
-	if hp <= 0.0:
+	var nm = get_node_or_null("/root/NetworkManager")
+	if nm and nm.is_online and multiplayer.get_remote_sender_id() != 1:
+		return
+	if pid < 1 or pid > MAX_PLAYERS: return
+	var clamped := clampf(float(hp), 0.0, max_health)
+	_health[pid] = clamped
+	health_changed.emit(pid, clamped, max_health)
+	if clamped <= 0.0:
 		_end_game(pid)
 
 
@@ -492,21 +550,25 @@ func combat_hit(source_pid: int, target_pid: int, amount: float, weapon: String 
 			main.call("_authority_damage_wall", wall_id, wall_dmg)
 
 
-func _on_netbus_weapon_fire(_t: String, payload: Dictionary, _sender_peer: int, _env: Dictionary) -> void:
-	var nm = get_node_or_null("/root/NetworkManager")
-	if nm and not nm.is_server_authority():
+func _on_netbus_weapon_fire(_t: String, payload: Dictionary, sender_peer: int, env: Dictionary) -> void:
+	var src := int(payload.get("source", -1))
+	if not _validate_net_actor(sender_peer, env, src):
 		return
-	if nm and int(_env.get("pid", -1)) != int(payload.get("source", -1)):
+	var target := int(payload.get("target", 0))
+	var amount := float(payload.get("amount", 0.0))
+	var wall_dmg := float(payload.get("wall_dmg", 0.0))
+	if target > 0 and (target < 1 or target > MAX_PLAYERS or target == src or (target % 2) == (src % 2)):
 		return
-	combat_hit(
-		int(payload.get("source", -1)),
-		int(payload.get("target", 0)),
-		float(payload.get("amount", 0.0)),
-		str(payload.get("weapon", "")),
-		payload.get("origin", Vector3.ZERO) if payload.get("origin", Vector3.ZERO) is Vector3 else Vector3.ZERO,
-		int(payload.get("wall_id", 0)),
-		float(payload.get("wall_dmg", 0.0))
-	)
+	if amount < 0.0 or amount > MAX_NET_DAMAGE or wall_dmg < 0.0 or wall_dmg > MAX_NET_WALL_DAMAGE:
+		return
+	if (amount > 0.0 or wall_dmg > 0.0) and not _check_dmg_rate(src):
+		return
+	var origin = payload.get("origin", Vector3.ZERO)
+	if not (origin is Vector3):
+		origin = Vector3.ZERO
+	if (origin as Vector3).distance_to(_body_pos_for_pid(src)) > 60.0:
+		return
+	combat_hit(src, target, amount, str(payload.get("weapon", "")), origin, int(payload.get("wall_id", 0)), wall_dmg)
 
 
 @rpc("any_peer", "call_remote", "reliable")

@@ -30,6 +30,17 @@ var menu_instance: Node = null
 var _spawned_3d: Dictionary = {}
 var _spawned_2d: Dictionary = {}
 var _snapshot_accum: float = 0.0
+# Step 1: binary delta snapshots (15 Hz, ~32 B/player max, gloo walls event-based).
+const SNAP_VERSION := 1
+const SNAP_INTERVAL := 1.0 / 15.0
+const SNAP_FULL_EVERY := 2.0
+const SNAP_INTEREST_3D := 32.0
+const SNAP_INTEREST_2D := 1280.0
+var _snap_seq: int = 0
+var _snap_seq_recv: int = -1
+var _snap_cache: Dictionary = {}       # peer_id -> {"state","is_3d","pids":{pid -> {"hp","k","t3","t2"}}}
+var _snap_full_t: Dictionary = {}      # peer_id -> float seconds of last full refresh
+var _snap_stats: Dictionary = {"sent": 0, "recv": 0, "bytes_sent": 0, "bytes_recv": 0}
 var _gloo_cd: Dictionary = {}
 var _gloo_known_ids: Dictionary = {}
 var _gloo_broken_sent: Dictionary = {}
@@ -107,6 +118,8 @@ func _ready() -> void:
 		_run_veh_probe()
 	if "--nplayer-probe" in OS.get_cmdline_user_args() or "--nplayer-probe" in OS.get_cmdline_args():
 		_run_nplayer_probe()
+	if "--netsec-probe" in OS.get_cmdline_user_args() or "--netsec-probe" in OS.get_cmdline_args():
+		_run_netsec_probe()
 
 	_apply_cli_network()
 
@@ -123,7 +136,7 @@ func _is_cli_probe_mode() -> bool:
 			if flag in ["--test-visuals", "--aegis-smoke", "--ai-probe", "--probe-2d",
 				"--aero-probe", "--clone-probe", "--glue-probe", "--glue-throw-probe",
 				"--glue-shot", "--menu-probe", "--cam-shot", "--kp-probe", "--cam-probe",
-				"--bench", "--veh-probe", "--nplayer-probe"]:
+				"--bench", "--veh-probe", "--nplayer-probe", "--netsec-probe"]:
 				return true
 	return false
 
@@ -161,6 +174,8 @@ func _apply_cli_network() -> void:
 				kind = "websocket" if spec == "ws" else spec
 		var err := NetworkManager.start_server(kind, 0, port, room_code)
 		_slog("[NETCLI] server transport=%s port=%d room=%s err='%s'" % [kind, NetworkManager.server_port, NetworkManager.get_room_code(), err])
+		if str(err) == "":
+			call_deferred("_start_game")
 	elif client_target != "":
 		var kind := cli_transport
 		var host := client_target
@@ -171,7 +186,9 @@ func _apply_cli_network() -> void:
 			host = parts[0]
 			port = int(parts[1])
 		var err := NetworkManager.connect_client(kind, host, port, room_code)
-		_slog("[NETCLI] client transport=%s target=%s:%d err='%s'" % [kind, host, port, err])
+		_slog("[NETCLI] client transport=%s target=%s err='%s'" % [kind, NetworkManager.get_room_code(), err])
+		if not NetworkManager.match_start_received.is_connected(_cli_on_match_start):
+			NetworkManager.match_start_received.connect(_cli_on_match_start)
 	elif room_code != "":
 		var err := NetworkManager.connect_client(cli_transport, room_code, port, room_code)
 		_slog("[NETCLI] join room=%s err='%s'" % [room_code, err])
@@ -1690,6 +1707,11 @@ func _save_screenshot(filename: String) -> void:
 			print("[VISUAL TEST SCREENSHOT SAVED] ", path1, " & ", path2)
 
 
+func _cli_on_match_start() -> void:
+	if _spawned_3d.is_empty():
+		_start_game()
+
+
 func _start_game() -> void:
 	if menu_instance and is_instance_valid(menu_instance):
 		menu_instance.queue_free()
@@ -1708,6 +1730,8 @@ func _start_game() -> void:
 	if NetworkManager.is_online:
 		if not NetworkManager.is_registered_netbus_handler("match_snapshot"):
 			NetworkManager.register_handler("match_snapshot", _on_netbus_match_snapshot)
+		if not NetworkManager.is_registered_netbus_handler("snap"):
+			NetworkManager.register_handler("snap", _on_netbus_snap)
 		if not NetworkManager.is_registered_netbus_handler("gloo_req"):
 			NetworkManager.register_handler("gloo_req", _on_netbus_gloo_req)
 		if not NetworkManager.is_registered_netbus_handler("gloo_hit"):
@@ -1719,6 +1743,7 @@ func _start_game() -> void:
 		if not NetworkManager.is_registered_netbus_handler("bomb_explode"):
 			NetworkManager.register_handler("bomb_explode", _on_netbus_bomb_explode)
 		if NetworkManager.is_server_authority():
+			NetworkManager.is_game_started = true
 			GameManager.set_round_state(GameManager.ROUND_PLAYING)
 		_setup_network_authorities()
 		NetworkManager.notify_client_ready()
@@ -1784,8 +1809,8 @@ func _on_peer_disconnected() -> void:
 	get_tree().reload_current_scene()
 
 
-## Authority replicates a full roster snapshot (round state, health, scores and
-## every body's 3D/2D transform) to all clients at 20 Hz.
+## Authority replicates compact binary delta snapshots at 15 Hz (gloo walls are
+## event-based; full Dictionary snapshots are sent once on client join only).
 func _process(delta: float) -> void:
 	if not (NetworkManager and NetworkManager.is_online and NetworkManager.is_server_authority() \
 			and NetworkManager.is_game_started):
@@ -1794,9 +1819,9 @@ func _process(delta: float) -> void:
 		_gloo_cd[pid] = maxf(float(_gloo_cd[pid]) - delta, 0.0)
 	_reconcile_gloo_auth()
 	_snapshot_accum += delta
-	if _snapshot_accum >= 0.05:
+	if _snapshot_accum >= SNAP_INTERVAL:
 		_snapshot_accum = 0.0
-		NetworkManager.send_to_clients("match_snapshot", _build_match_snapshot())
+		_broadcast_binary_snapshots()
 
 
 func _build_match_snapshot() -> Dictionary:
@@ -1807,7 +1832,6 @@ func _build_match_snapshot() -> Dictionary:
 		"scores": GameManager.get_score_map(),
 		"transforms_3d": {},
 		"transforms_2d": {},
-		"gloo_walls": _serialize_gloo_walls(),
 	}
 	for pid in _spawned_3d.keys():
 		var b = _spawned_3d[pid]
@@ -1854,6 +1878,228 @@ func _on_netbus_match_snapshot(_t: String, payload: Dictionary, _sender_peer: in
 	if NetworkManager.is_server_authority():
 		return
 	apply_match_snapshot(payload)
+
+
+# ── Binary delta snapshot codec ────────────────────────────────────────────────
+# Header (8 B): u8 version, u8 flags(1=state,2=mode,4=full), u8 count, u8 rsv,
+#               u16 seq, u8 state_enum, u8 is_3d.
+# Record (4..23 B): u8 pid, u8 flags(1=hp,2=kills,4=3D,8=2D),
+#                   [u16 hp*10], [u8 kills],
+#                   [3xi16 pos_cm, 3xi16 vel_cm, i16 yaw*1000],
+#                   [2xi16 pos2_px*4].
+func _q_i16(v: float) -> int:
+	return clampi(int(roundf(v)), -32767, 32767)
+
+
+func _snap_state_to_enum(s: String) -> int:
+	match s:
+		GameManager.ROUND_LOBBY: return 0
+		GameManager.ROUND_COUNTDOWN: return 1
+		GameManager.ROUND_PLAYING: return 2
+		GameManager.ROUND_ENDED: return 3
+	return 2
+
+
+func _snap_enum_to_state(v: int) -> String:
+	match v:
+		0: return GameManager.ROUND_LOBBY
+		1: return GameManager.ROUND_COUNTDOWN
+		3: return GameManager.ROUND_ENDED
+	return GameManager.ROUND_PLAYING
+
+
+func _put_i16(buf: PackedByteArray, off: int, val: int) -> void:
+	var u: int = int(val) & 0xffff
+	buf[off] = u & 0xff
+	buf[off + 1] = (u >> 8) & 0xff
+
+
+func _get_i16(buf: PackedByteArray, off: int) -> int:
+	var u: int = int(buf[off]) | (int(buf[off + 1]) << 8)
+	return u - 65536 if u >= 32768 else u
+
+
+func _snap_quantized(pid: int) -> Dictionary:
+	var b3 = _node_for_pid_3d(pid)
+	var b2 = _node_for_pid_2d(pid)
+	var p3 := Vector3.ZERO
+	var v3 := Vector3.ZERO
+	var yaw_q := 0
+	if b3 and is_instance_valid(b3):
+		p3 = b3.global_position
+		v3 = b3.velocity
+		yaw_q = int(roundf(float(b3.get("_visual_yaw")) * 1000.0))
+	var p2 := Vector2.ZERO
+	if b2 and is_instance_valid(b2):
+		p2 = b2.global_position
+	var hp_q := clampi(int(roundf(clampf(float(GameManager.get_health(pid)), 0.0, 100.0) * 10.0)), 0, 1000)
+	var k_q := clampi(int(GameManager.get_score(pid)), 0, 255)
+	return {
+		"hp": hp_q, "k": k_q, "p3": p3, "p2": p2,
+		"px": _q_i16(p3.x * 100.0), "py": _q_i16(p3.y * 100.0), "pz": _q_i16(p3.z * 100.0),
+		"vx": _q_i16(v3.x * 100.0), "vy": _q_i16(v3.y * 100.0), "vz": _q_i16(v3.z * 100.0),
+		"yaw": _q_i16(yaw_q),
+		"x2": _q_i16(p2.x * 4.0), "y2": _q_i16(p2.y * 4.0),
+	}
+
+
+func _snap_encode_record(pid: int, q: Dictionary, flags: int) -> PackedByteArray:
+	var rec := PackedByteArray()
+	rec.append(pid)
+	rec.append(flags)
+	if flags & 1:
+		rec.resize(rec.size() + 2)
+		rec.encode_u16(rec.size() - 2, int(q["hp"]))
+	if flags & 2:
+		rec.append(int(q["k"]))
+	if flags & 4:
+		var base := rec.size()
+		rec.resize(base + 14)
+		_put_i16(rec, base + 0, int(q["px"]))
+		_put_i16(rec, base + 2, int(q["py"]))
+		_put_i16(rec, base + 4, int(q["pz"]))
+		_put_i16(rec, base + 6, int(q["vx"]))
+		_put_i16(rec, base + 8, int(q["vy"]))
+		_put_i16(rec, base + 10, int(q["vz"]))
+		_put_i16(rec, base + 12, int(q["yaw"]))
+	if flags & 8:
+		var base2 := rec.size()
+		rec.resize(base2 + 4)
+		_put_i16(rec, base2 + 0, int(q["x2"]))
+		_put_i16(rec, base2 + 2, int(q["y2"]))
+	return rec
+
+
+func _broadcast_binary_snapshots() -> void:
+	if not NetworkManager or not NetworkManager.is_online:
+		return
+	for peer_id in NetworkManager.get_peers():
+		var p := int(peer_id)
+		if p <= 0:
+			continue
+		var pkt := _build_binary_snapshot(p, false)
+		_snap_stats["sent"] = int(_snap_stats["sent"]) + 1
+		_snap_stats["bytes_sent"] = int(_snap_stats["bytes_sent"]) + pkt.size()
+		NetworkManager.send_to_peer_unreliable(p, "snap", {"b": pkt})
+
+
+func _build_binary_snapshot(peer_id: int, force_full: bool = false) -> PackedByteArray:
+	var now := float(Time.get_ticks_msec()) / 1000.0
+	var cache: Dictionary = _snap_cache.get(peer_id, {})
+	if cache.is_empty() or force_full or (now - float(_snap_full_t.get(peer_id, 0.0))) >= SNAP_FULL_EVERY:
+		cache = {"state": "", "is_3d": false, "pids": {}}
+		_snap_full_t[peer_id] = now
+		force_full = true
+	var state := GameManager.round_state
+	var is3d := GameManager.is_3d_mode
+	var receiver := NetworkManager.get_pid_for_peer(peer_id)
+	var rec3 = _node_for_pid_3d(receiver) if receiver > 0 else null
+	var rec2 = _node_for_pid_2d(receiver) if receiver > 0 else null
+	var rpos3: Vector3 = rec3.global_position if rec3 and is_instance_valid(rec3) else Vector3.ZERO
+	var rpos2: Vector2 = rec2.global_position if rec2 and is_instance_valid(rec2) else Vector2.ZERO
+	var out := PackedByteArray()
+	out.resize(8)
+	out[0] = SNAP_VERSION
+	var hflags := 0
+	if force_full or str(cache.get("state", "")) != state: hflags |= 1
+	if force_full or bool(cache.get("is_3d", false)) != is3d: hflags |= 2
+	if force_full: hflags |= 4
+	out[1] = hflags
+	out[6] = _snap_state_to_enum(state)
+	out[7] = 1 if is3d else 0
+	var pcache: Dictionary = cache.get("pids", {})
+	var count := 0
+	for entry in NetworkManager.get_roster():
+		var pid := int(entry.get("pid", 0))
+		if pid <= 0:
+			continue
+		var q := _snap_quantized(pid)
+		var sig3 := "%d,%d,%d|%d,%d,%d|%d" % [int(q["px"]), int(q["py"]), int(q["pz"]), int(q["vx"]), int(q["vy"]), int(q["vz"]), int(q["yaw"])]
+		var sig2 := "%d,%d" % [int(q["x2"]), int(q["y2"])]
+		var prev: Dictionary = pcache.get(pid, {})
+		var flags := 0
+		if force_full or int(prev.get("hp", -1)) != int(q["hp"]): flags |= 1
+		if force_full or int(prev.get("k", -1)) != int(q["k"]): flags |= 2
+		# Interest management: only transmit transforms for nearby players.
+		if receiver == pid or rpos3.distance_to(q["p3"]) <= SNAP_INTEREST_3D:
+			if force_full or str(prev.get("t3", "")) != sig3: flags |= 4
+		if receiver == pid or rpos2.distance_to(q["p2"]) <= SNAP_INTEREST_2D:
+			if force_full or str(prev.get("t2", "")) != sig2: flags |= 8
+		if flags == 0:
+			continue
+		out.append_array(_snap_encode_record(pid, q, flags))
+		pcache[pid] = {"hp": int(q["hp"]), "k": int(q["k"]), "t3": sig3, "t2": sig2}
+		count += 1
+	_snap_seq = (_snap_seq + 1) & 0xFFFF
+	out.encode_u16(4, _snap_seq)
+	out[2] = clampi(count, 0, 255)
+	out[3] = 0
+	_snap_cache[peer_id] = {"state": state, "is_3d": is3d, "pids": pcache}
+	return out
+
+
+func _on_netbus_snap(_t: String, payload: Dictionary, _sender_peer: int, _env: Dictionary) -> void:
+	if NetworkManager.is_server_authority():
+		return
+	var buf = payload.get("b", null)
+	if buf is PackedByteArray:
+		apply_binary_snapshot(buf as PackedByteArray)
+
+
+func apply_binary_snapshot(buf: PackedByteArray) -> void:
+	if buf.size() < 8 or int(buf[0]) != SNAP_VERSION:
+		return
+	var seq := int(buf.decode_u16(4))
+	if _snap_seq_recv >= 0:
+		if seq == _snap_seq_recv or (((seq - _snap_seq_recv) & 0xFFFF) > 32768):
+			return
+	_snap_seq_recv = seq
+	_snap_stats["recv"] = int(_snap_stats["recv"]) + 1
+	_snap_stats["bytes_recv"] = int(_snap_stats["bytes_recv"]) + buf.size()
+	var state := _snap_enum_to_state(int(buf[6]))
+	var is3d := int(buf[7]) != 0
+	var hp_map: Dictionary = {}
+	var score_map: Dictionary = {}
+	var off := 8
+	var count := mini(int(buf[2]), 32)
+	for i in count:
+		if off + 2 > buf.size():
+			break
+		var pid := int(buf[off])
+		var flags := int(buf[off + 1])
+		off += 2
+		if pid <= 0 or pid > GameManager.MAX_PLAYERS:
+			break
+		if (flags & 1) and off + 2 <= buf.size():
+			hp_map[pid] = float(buf.decode_u16(off)) / 10.0
+			off += 2
+		if (flags & 2) and off + 1 <= buf.size():
+			score_map[pid] = int(buf[off])
+			off += 1
+		if (flags & 4) and off + 14 <= buf.size():
+			var p3 := Vector3(float(_get_i16(buf, off)) / 100.0, float(_get_i16(buf, off + 2)) / 100.0, float(_get_i16(buf, off + 4)) / 100.0)
+			var v3 := Vector3(float(_get_i16(buf, off + 6)) / 100.0, float(_get_i16(buf, off + 8)) / 100.0, float(_get_i16(buf, off + 10)) / 100.0)
+			var yaw := float(_get_i16(buf, off + 12)) / 1000.0
+			var b3 = _node_for_pid_3d(pid)
+			if b3 and is_instance_valid(b3) and b3.has_method("apply_net_state"):
+				b3.call("apply_net_state", p3, v3, yaw)
+			off += 14
+		if (flags & 8) and off + 4 <= buf.size():
+			var p2 := Vector2(float(_get_i16(buf, off)) / 4.0, float(_get_i16(buf, off + 2)) / 4.0)
+			var b2 = _node_for_pid_2d(pid)
+			if b2 and is_instance_valid(b2) and not b2.is_multiplayer_authority():
+				b2.global_position = p2
+			off += 4
+	if not hp_map.is_empty() or not score_map.is_empty() or state != GameManager.round_state or is3d != GameManager.is_3d_mode:
+		GameManager.apply_round_snapshot({
+			"state": state, "is_3d": is3d, "health": hp_map, "scores": score_map,
+			"over": state == GameManager.ROUND_ENDED, "scores_changed": not score_map.is_empty(),
+		})
+	NetworkManager.is_game_started = true
+
+
+func get_snapshot_stats() -> Dictionary:
+	return _snap_stats.duplicate()
 
 
 # ── Gloo Wall authority (NetBus: gloo_req / gloo_spawn / gloo_hit / gloo_break / gloo_state) ──
@@ -2105,6 +2351,8 @@ func _authority_bomb_explode(pos: Vector3, pid: int) -> void:
 
 
 func _on_peer_left(pid: int, peer_id: int) -> void:
+	_snap_cache.erase(peer_id)
+	_snap_full_t.erase(peer_id)
 	_slog("[NET] peer_left pid=%d peer=%d roster=%s" % [pid, peer_id, str(NetworkManager.get_roster())])
 	if pid <= 0:
 		return
@@ -3850,4 +4098,83 @@ func _run_nplayer_probe() -> void:
 		var hdr_text := (hdr_node as Label).text if hdr_node is Label else ""
 		_slog("[NPLAYER] hud_scoreboard rows=" + str(lines.size()) + " header=" + hdr_text + " visible=" + str(hud.get("_scoreboard_panel").visible))
 	_slog("[NPLAYER] DONE")
+	get_tree().quit()
+
+
+## --netsec-probe: binary delta snapshot round-trip + authority validation checks.
+func _run_netsec_probe() -> void:
+	await get_tree().create_timer(0.2).timeout
+	NetworkManager.is_online = true
+	NetworkManager.is_host = true
+	NetworkManager.set_local_pid(1)
+	NetworkManager._roster.clear()
+	NetworkManager._peer_to_pid.clear()
+	for pid in [1, 2, 3, 4]:
+		NetworkManager._register_pid(pid, pid, false)
+	NetworkManager.is_game_started = true
+	_start_game()
+	await get_tree().create_timer(0.4).timeout
+	if GameManager.timer: GameManager.timer.stop()
+	var wt = GameManager.get("_warning_timer")
+	if wt: wt.stop()
+
+	# ── 1) Binary snapshot: full packet size + delta + round-trip ──
+	GameManager.set_round_state(GameManager.ROUND_PLAYING, false)
+	GameManager.is_3d_mode = true
+	var p3 := _node_for_pid_3d(3)
+	var p4 := _node_for_pid_3d(4)
+	p3.global_position = Vector3(2.0, 0.9, -3.0)
+	p4.global_position = Vector3(-2.0, 0.9, -3.0)
+	GameManager._health[3] = 75.0
+	GameManager._health[4] = 40.0
+	GameManager._scores[1] = 2
+	var full := _build_binary_snapshot(2, true)
+	var full_bytes := full.size()
+	var max_bytes := 8 + 4 * 23
+	_slog("[NETSEC] snap_full bytes=%d max=%d ok=%s" % [full_bytes, max_bytes, str(full_bytes <= max_bytes and full_bytes >= 12)])
+	apply_binary_snapshot(full)
+	_slog("[NETSEC] snap_decode hp3=" + str(GameManager.get_health(3)) + " hp4=" + str(GameManager.get_health(4)) + " score1=" + str(GameManager.get_score(1)) + " state=" + GameManager.round_state)
+	var delta := _build_binary_snapshot(2, false)
+	_slog("[NETSEC] snap_delta unchanged_bytes=%d (expect 8)" % [delta.size()])
+	GameManager._health[4] = 35.0
+	var delta2 := _build_binary_snapshot(2, false)
+	apply_binary_snapshot(delta2)
+	_slog("[NETSEC] snap_delta1 changed_bytes=%d hp4=%d (expect 35)" % [delta2.size(), int(GameManager.get_health(4))])
+	_slog("[NETSEC] snap_stats=" + str(_snap_stats))
+
+	# ── 2) Damage validation: forged sender / amount / self / rate limit ──
+	GameManager._health[2] = 100.0
+	var env1 := NetworkManager.make_envelope("damage", {}, 1)
+	GameManager._on_netbus_damage("damage", {"source": 3, "target": 2, "amount": 10.0, "from": Vector3.ZERO}, 1, env1)
+	var forged_sender_hp := GameManager.get_health(2)
+	GameManager._on_netbus_damage("damage", {"source": 1, "target": 2, "amount": 999.0, "from": Vector3.ZERO}, 1, env1)
+	var forged_amount_hp := GameManager.get_health(2)
+	GameManager._on_netbus_damage("damage", {"source": 1, "target": 1, "amount": 5.0, "from": Vector3.ZERO}, 1, env1)
+	var self_hp := GameManager.get_health(1)
+	var env3 := NetworkManager.make_envelope("damage", {}, 3)
+	GameManager._on_netbus_damage("damage", {"source": 3, "target": 4, "amount": 10.0, "from": Vector3.ZERO}, 3, env3)
+	var wrong_team_hp := GameManager.get_health(4)
+	GameManager._on_netbus_damage("damage", {"source": 1, "target": 2, "amount": 1.0, "from": Vector3.ZERO}, 1, env1)
+	_slog("[NETSEC] dmg forged_sender_hp=%d forged_amount_hp=%d self_hp=%d wrong_team_hp=%d valid_hp=%.0f" % [
+		int(forged_sender_hp), int(forged_amount_hp), int(self_hp), int(wrong_team_hp), GameManager.get_health(2)])
+	# 25 small hits in <500 ms -> rate limit caps at 20 per window.
+	GameManager._health[2] = 100.0
+	GameManager._dmg_rate.clear()
+	for i in 25:
+		GameManager._on_netbus_damage("damage", {"source": 1, "target": 2, "amount": 1.0, "from": Vector3.ZERO}, 1, env1)
+	_slog("[NETSEC] dmg_rate hp2=%.0f (expect 80 from 20 capped hits)" % [GameManager.get_health(2)])
+
+	# ── 3) Input + transform validation ──
+	var env3b := NetworkManager.make_envelope("input", {}, 3)
+	p3.call("_on_netbus_input", "input", {"pid": 3, "inp": {"move": Vector2(999, 0), "lmb": true, "evil": 1}}, 1, env3b)
+	var blocked_inp: Dictionary = p3.get("_net_inp")
+	p3.call("_on_netbus_input", "input", {"pid": 3, "inp": {"move": Vector2(999, 0), "lmb": true, "evil": 1}}, 3, env3b)
+	var clean_inp: Dictionary = p3.get("_net_inp")
+	_slog("[NETSEC] input forged_sender_move=%s clean_move=%s clean_lmb=%s clean_keys=%d" % [
+		str(blocked_inp.get("move", Vector2.ZERO)), str(clean_inp.get("move", Vector2.ZERO)),
+		str(clean_inp.get("lmb", false)), clean_inp.size()])
+	p3.apply_net_state(Vector3(999.0, 99.0, 999.0), Vector3(999.0, 0.0, 0.0), 0.0)
+	_slog("[NETSEC] transform_clamped pos=(%.1f, %.1f, %.1f) vel_len=%.1f" % [
+		p3.get("_snap_pos").x, p3.get("_snap_pos").y, p3.get("_snap_pos").z, p3.get("_snap_vel").length()])
+	_slog("[NETSEC] DONE")
 	get_tree().quit()

@@ -32,6 +32,25 @@ var _roster: Dictionary = {}       # pid (int) -> peer_id (int)
 var _peer_to_pid: Dictionary = {}  # peer_id (int) -> pid (int)
 var _next_pid: int = 2
 var _netbus_handlers: Dictionary = {}
+# Step 2: per-peer NetBus flood protection.
+const NETBUS_WINDOW_MSEC := 1000
+const NETBUS_MAX_MSGS := 120
+var _rx_msgs: Dictionary = {}      # peer_id -> [window_start_msec, count]
+
+func get_peers() -> Array:
+	if not is_online or multiplayer.multiplayer_peer == null:
+		return []
+	return multiplayer.get_peers()
+
+func _check_rx_rate(peer_id: int) -> bool:
+	var now := Time.get_ticks_msec()
+	var rec: Array = _rx_msgs.get(peer_id, [0, 0])
+	if now - int(rec[0]) >= NETBUS_WINDOW_MSEC:
+		rec = [now, 1]
+	else:
+		rec[1] = int(rec[1]) + 1
+	_rx_msgs[peer_id] = rec
+	return int(rec[1]) <= NETBUS_MAX_MSGS
 
 
 func _process(_delta: float) -> void:
@@ -138,6 +157,20 @@ func send_to_peer(peer_id: int, t: String, payload: Dictionary = {}, pid: int = 
 	return true
 
 
+## Unreliable ordered NetBus carrier for high-frequency state snapshots.
+func send_to_peer_unreliable(peer_id: int, t: String, payload: Dictionary = {}, pid: int = -1) -> bool:
+	if peer_id <= 0:
+		return false
+	if not is_online or multiplayer.multiplayer_peer == null:
+		return false
+	var env := make_envelope(t, payload, pid)
+	if peer_id == multiplayer.get_unique_id():
+		_dispatch_netbus(env, peer_id)
+		return true
+	rpc_id(peer_id, "_rpc_netbus_unrel", env)
+	return true
+
+
 func register_handler(t: String, cb: Callable) -> void:
 	_netbus_handlers[t] = cb
 
@@ -152,7 +185,18 @@ func is_registered_netbus_handler(t: String) -> bool:
 
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_netbus(envelope: Dictionary) -> void:
-	_dispatch_netbus(envelope, multiplayer.get_remote_sender_id())
+	var sender := multiplayer.get_remote_sender_id()
+	if sender > 0 and not _check_rx_rate(sender):
+		return
+	_dispatch_netbus(envelope, sender)
+
+
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func _rpc_netbus_unrel(envelope: Dictionary) -> void:
+	var sender := multiplayer.get_remote_sender_id()
+	if sender > 0 and not _check_rx_rate(sender):
+		return
+	_dispatch_netbus(envelope, sender)
 
 
 func _dispatch_netbus(envelope: Dictionary, sender_peer: int) -> void:
@@ -366,6 +410,7 @@ func start_client(code_or_ip: String, port: int = DEFAULT_PORT) -> String:
 
 
 func stop() -> void:
+	_rx_msgs.clear()
 	is_online       = false
 	is_host         = false
 	is_game_started = false
@@ -517,6 +562,7 @@ func _on_connection_failed() -> void:
 func _on_peer_disconnected(id: int) -> void:
 	if remote_peer_id == id:
 		remote_peer_id = 0
+	_rx_msgs.erase(id)
 	var pid := get_pid_for_peer(id)
 	if pid != -1:
 		_roster.erase(pid)
@@ -541,6 +587,7 @@ func _rpc_assign_role(pid: int, map_id: int = 0) -> void:
 
 
 signal client_ready_for_sync(peer_id: int)
+signal match_start_received
 
 
 ## Called by Main.gd on both peers after _start_game() completes building scenes.
@@ -564,3 +611,4 @@ func _rpc_client_ready() -> void:
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_start_match() -> void:
 	is_game_started = true
+	match_start_received.emit()

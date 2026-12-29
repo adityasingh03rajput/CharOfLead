@@ -1769,14 +1769,23 @@ func _player_color(pid: int, extra_idx: int) -> Color:
 
 
 func _on_mode_changed(is_3d_mode: bool) -> void:
-	# Map player positions between dimensions (Scale: 32 units = 1 meter)
+	# Map player positions between dimensions (Scale: 32 units = 1 meter).
+	# Players near/in the Sky Arena (z < -22 m / y < -704 px) map to the Sky 2D Arena;
+	# players in the Inner Arena map to the Inner 2D Arena.
 	if is_3d_mode:
 		if p1_2d and p1_3d:
-			p1_3d.global_position = Vector3(
-				clampf(p1_2d.global_position.x / 32.0, -11.5, 11.5),
-				0.9,
-				clampf(p1_2d.global_position.y / 32.0, -11.5, 11.5)
-			)
+			if p1_2d.global_position.y < -704.0:
+				p1_3d.global_position = Vector3(
+					clampf(p1_2d.global_position.x / 32.0, -23.5, 23.5),
+					4.9,
+					clampf(p1_2d.global_position.y / 32.0, -79.5, -32.5)
+				)
+			else:
+				p1_3d.global_position = Vector3(
+					clampf(p1_2d.global_position.x / 32.0, -11.5, 11.5),
+					0.9,
+					clampf(p1_2d.global_position.y / 32.0, -11.5, 11.5)
+				)
 			# Carry 2D grapple momentum into 3D so a fast zip flings you into the arena.
 			var v2 := p1_2d.velocity
 			p1_3d.velocity = Vector3(
@@ -1785,11 +1794,18 @@ func _on_mode_changed(is_3d_mode: bool) -> void:
 				clampf(v2.y / 32.0, -12.0, 12.0)
 			)
 		if p2_2d and p2_3d:
-			p2_3d.global_position = Vector3(
-				clampf(p2_2d.global_position.x / 32.0, -11.5, 11.5),
-				0.9,
-				clampf(p2_2d.global_position.y / 32.0, -11.5, 11.5)
-			)
+			if p2_2d.global_position.y < -704.0:
+				p2_3d.global_position = Vector3(
+					clampf(p2_2d.global_position.x / 32.0, -23.5, 23.5),
+					4.9,
+					clampf(p2_2d.global_position.y / 32.0, -79.5, -32.5)
+				)
+			else:
+				p2_3d.global_position = Vector3(
+					clampf(p2_2d.global_position.x / 32.0, -11.5, 11.5),
+					0.9,
+					clampf(p2_2d.global_position.y / 32.0, -11.5, 11.5)
+				)
 			var v2b := p2_2d.velocity
 			p2_3d.velocity = Vector3(
 				clampf(v2b.x / 32.0, -12.0, 12.0),
@@ -1798,16 +1814,28 @@ func _on_mode_changed(is_3d_mode: bool) -> void:
 			)
 	else:
 		if p1_3d and p1_2d:
-			p1_2d.global_position = Vector2(
-				clampf(p1_3d.global_position.x * 32.0, -368.0, 368.0),
-				clampf(p1_3d.global_position.z * 32.0, -368.0, 368.0)
-			)
+			if p1_3d.global_position.z < -22.0:
+				p1_2d.global_position = Vector2(
+					clampf(p1_3d.global_position.x * 32.0, -752.0, 752.0),
+					clampf(p1_3d.global_position.z * 32.0, -2544.0, -1040.0)
+				)
+			else:
+				p1_2d.global_position = Vector2(
+					clampf(p1_3d.global_position.x * 32.0, -368.0, 368.0),
+					clampf(p1_3d.global_position.z * 32.0, -368.0, 368.0)
+				)
 			p1_2d.velocity = Vector2.ZERO
 		if p2_3d and p2_2d:
-			p2_2d.global_position = Vector2(
-				clampf(p2_3d.global_position.x * 32.0, -368.0, 368.0),
-				clampf(p2_3d.global_position.z * 32.0, -368.0, 368.0)
-			)
+			if p2_3d.global_position.z < -22.0:
+				p2_2d.global_position = Vector2(
+					clampf(p2_3d.global_position.x * 32.0, -752.0, 752.0),
+					clampf(p2_3d.global_position.z * 32.0, -2544.0, -1040.0)
+				)
+			else:
+				p2_2d.global_position = Vector2(
+					clampf(p2_3d.global_position.x * 32.0, -368.0, 368.0),
+					clampf(p2_3d.global_position.z * 32.0, -368.0, 368.0)
+				)
 			p2_2d.velocity = Vector2.ZERO
 
 	# Toggle environments
@@ -1818,6 +1846,25 @@ func _on_mode_changed(is_3d_mode: bool) -> void:
 	if env_2d:
 		env_2d.visible = not is_3d_mode
 		env_2d.process_mode = Node.PROCESS_MODE_INHERIT if not is_3d_mode else Node.PROCESS_MODE_DISABLED
+
+	# Keep 2D camera locked onto the exact same character (and arena) as 3D camera
+	if not is_3d_mode and env_2d:
+		var cam2d := env_2d.get_node_or_null("Camera2D") as Camera2D
+		var cam3d := env_3d.get_node_or_null("Camera3D") if env_3d else null
+		if cam2d:
+			var target_2d: Node2D = null
+			var t3d = cam3d.get("target") if cam3d else null
+			if t3d == p1_3d:
+				target_2d = p1_2d
+			elif t3d == p2_3d:
+				target_2d = p2_2d
+			elif t3d != null and t3d.get("player_id") != null:
+				target_2d = _node_for_pid_2d(int(t3d.get("player_id"))) as Node2D
+			if target_2d == null:
+				target_2d = _human_2d()
+			if target_2d:
+				cam2d.set("target", target_2d)
+				cam2d.global_position = Vector2(0.0, -1792.0) if target_2d.global_position.y < -704.0 else Vector2.ZERO
 
 	if is_3d_mode:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -1884,10 +1931,10 @@ func _build_3d_environment() -> void:
 	if "--lowfx" in __fx_args:
 		get_viewport().scaling_3d_scale = 0.75
 
-	# Fog
+	# Fog (light enough so the distant Sky Arena remains clearly visible)
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.04, 0.07, 0.14)
-	env.fog_density = 0.012
+	env.fog_density = 0.004
 
 	we.environment = env
 	env_3d.add_child(we)
@@ -1902,7 +1949,7 @@ func _build_3d_environment() -> void:
 	# Cheap shadows: one orthogonal split sized to the 24 m arena instead of the
 	# default 4-split PSSM over 100 m, and a 2048 atlas instead of 4096.
 	light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-	light.directional_shadow_max_distance = 46.0
+	light.directional_shadow_max_distance = 120.0
 	light.rotation_degrees = Vector3(-52, 38, 0)
 	env_3d.add_child(light)
 	RenderingServer.directional_shadow_atlas_set_size(1024, true)
@@ -1985,6 +2032,9 @@ func _build_3d_environment() -> void:
 	_build_stylized_spawn_pad(env_3d, Vector3(-8, 0, 8), Color(1.0, 0.15, 0.1))
 	_build_stylized_spawn_pad(env_3d, Vector3(8, 0, -8), Color(0.15, 0.45, 1.0))
 
+	# === SECOND ARENA (Distant 48x48 m Sky Fortress — flight-only access) ===
+	_build_sky_arena(env_3d)
+
 	# === PLAYERS (spawn from NetworkManager.get_roster()) ===
 	_spawned_3d.clear()
 	var roster_3d := NetworkManager.get_roster()
@@ -2025,6 +2075,103 @@ func _build_3d_environment() -> void:
 	# Parked COL vehicle prop in the south-east corner (skip with --noveh)
 	if not ("--noveh" in OS.get_cmdline_user_args()):
 		_spawn_col_vehicle(env_3d)
+
+
+## Builds a larger, more complex 48x48 m Sky Arena separated by a ~20 m void gap
+## from the inner 24x24 m arena. Reachable only by flying, and elevated (+4 m)
+## with neon trims + corner beacons so it is clearly visible from the inner arena.
+func _build_sky_arena(parent: Node3D) -> void:
+	var c := Vector3(0.0, 4.0, -56.0)
+	var half := 24.0
+	var size := 48.0
+
+	# Floor
+	var floor_mat := _mat_metallic(Color(0.07, 0.08, 0.12), 0.7, 0.25)
+	_add_3d_box_mat(parent, c + Vector3(0, -0.5, 0), Vector3(size, 1.0, size), floor_mat)
+
+	# Glowing cyan floor grid (every 4 m)
+	var grid_mat := _mat_emissive(Color(0.12, 0.55, 0.95), 0.85)
+	for i in range(-24, 25, 4):
+		_add_3d_box_mat(parent, c + Vector3(float(i), 0.005, 0), Vector3(0.06, 0.01, size), grid_mat)
+		_add_3d_box_mat(parent, c + Vector3(0, 0.005, float(i)), Vector3(size, 0.01, 0.06), grid_mat)
+
+	# Outer border walls (6 m high)
+	var wall_mat := _mat_metallic(Color(0.11, 0.13, 0.20), 0.4, 0.45)
+	_add_3d_box_mat(parent, c + Vector3(0, 3.0, -half - 0.5), Vector3(size + 1.0, 6.0, 1.0), wall_mat)
+	_add_3d_box_mat(parent, c + Vector3(0, 3.0,  half + 0.5), Vector3(size + 1.0, 6.0, 1.0), wall_mat)
+	_add_3d_box_mat(parent, c + Vector3(-half - 0.5, 3.0, 0), Vector3(1.0, 6.0, size + 1.0), wall_mat)
+	_add_3d_box_mat(parent, c + Vector3( half + 0.5, 3.0, 0), Vector3(1.0, 6.0, size + 1.0), wall_mat)
+
+	# Red & Blue neon base trims + top caps (matching inner arena)
+	var trim_red := _mat_emissive(Color(1.0, 0.2, 0.1), 1.8)
+	var trim_blue := _mat_emissive(Color(0.15, 0.45, 1.0), 1.8)
+	_add_3d_box_mat(parent, c + Vector3(0, 0.05, -half), Vector3(size, 0.1, 0.12), trim_red)
+	_add_3d_box_mat(parent, c + Vector3(0, 0.05,  half), Vector3(size, 0.1, 0.12), trim_blue)
+	_add_3d_box_mat(parent, c + Vector3(-half, 0.05, 0), Vector3(0.12, 0.1, size), trim_red)
+	_add_3d_box_mat(parent, c + Vector3( half, 0.05, 0), Vector3(0.12, 0.1, size), trim_blue)
+
+	_add_3d_box_mat(parent, c + Vector3(0, 6.03, -half - 0.5), Vector3(size + 1.0, 0.08, 1.04), trim_red)
+	_add_3d_box_mat(parent, c + Vector3(0, 6.03,  half + 0.5), Vector3(size + 1.0, 0.08, 1.04), trim_blue)
+	_add_3d_box_mat(parent, c + Vector3(-half - 0.5, 6.03, 0), Vector3(1.04, 0.08, size + 1.0), trim_red)
+	_add_3d_box_mat(parent, c + Vector3( half + 0.5, 6.03, 0), Vector3(1.04, 0.08, size + 1.0), trim_blue)
+
+	# 4 Corner Beacon Towers (make the arena clearly visible from the inner arena)
+	var edge_cyan := _mat_emissive(Color(0.2, 0.85, 1.0), 1.6)
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			var tower_pos := c + Vector3(sx * (half - 0.5), 5.5, sz * (half - 0.5))
+			_add_3d_box_mat(parent, tower_pos, Vector3(2.0, 11.0, 2.0), wall_mat)
+			_add_3d_box_mat(parent, tower_pos + Vector3(0, 5.6, 0), Vector3(2.2, 0.3, 2.2), edge_cyan)
+
+	# Central Elevated Citadel Platform (y = +3.0 above sky floor) + West/East Ramps
+	var plat_mat := _mat_metallic(Color(0.10, 0.13, 0.20), 0.45, 0.4)
+	_add_3d_box_mat(parent, c + Vector3(0, 2.8, 0), Vector3(12.0, 0.5, 12.0), plat_mat)
+	_add_3d_box_mat(parent, c + Vector3(0, 3.08, -6.0), Vector3(12.0, 0.08, 0.12), edge_cyan)
+	_add_3d_box_mat(parent, c + Vector3(0, 3.08,  6.0), Vector3(12.0, 0.08, 0.12), edge_cyan)
+	_add_3d_box_mat(parent, c + Vector3(-6.0, 3.08, 0), Vector3(0.12, 0.08, 12.0), edge_cyan)
+	_add_3d_box_mat(parent, c + Vector3( 6.0, 3.08, 0), Vector3(0.12, 0.08, 12.0), edge_cyan)
+
+	for dir_x in [-1.0, 1.0]:
+		var ramp := StaticBody3D.new()
+		ramp.position = c + Vector3(dir_x * 10.5, 1.4, 0.0)
+		ramp.rotation_degrees = Vector3(0.0, 0.0, dir_x * 17.0)
+		parent.add_child(ramp)
+		var rshape := BoxShape3D.new()
+		rshape.size = Vector3(10.0, 0.4, 4.0)
+		var rcol := CollisionShape3D.new()
+		rcol.shape = rshape
+		ramp.add_child(rcol)
+		var rmesh := BoxMesh.new()
+		rmesh.size = rshape.size
+		rmesh.material = plat_mat
+		var rinst := MeshInstance3D.new()
+		rinst.mesh = rmesh
+		ramp.add_child(rinst)
+
+	# 4 Quadrant L-Shaped Tactical Maze Walls + 4 Support Pillars
+	var inner_mat := _mat_metallic(Color(0.09, 0.11, 0.17), 0.35, 0.5)
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			_add_3d_box_mat(parent, c + Vector3(sx * 14.0, 2.0, sz * 15.0), Vector3(8.0, 4.0, 1.0), inner_mat)
+			_add_3d_box_mat(parent, c + Vector3(sx * 14.0, 4.03, sz * 15.0), Vector3(8.0, 0.06, 1.04), edge_cyan)
+			_add_3d_box_mat(parent, c + Vector3(sx * 17.5, 2.0, sz * 11.5), Vector3(1.0, 4.0, 8.0), inner_mat)
+			_add_3d_box_mat(parent, c + Vector3(sx * 17.5, 4.03, sz * 11.5), Vector3(1.04, 0.06, 8.0), edge_cyan)
+			_add_3d_box_mat(parent, c + Vector3(sx * 8.5, 2.5, sz * 8.5), Vector3(1.6, 5.0, 1.6), inner_mat)
+			_add_3d_box_mat(parent, c + Vector3(sx * 8.5, 5.03, sz * 8.5), Vector3(1.68, 0.08, 1.68), edge_cyan)
+
+	# Dynamic lights so the Sky Arena glows vividly from the inner arena
+	_add_point_light_3d(parent, c + Vector3(0, 6.0, 0), Color(0.25, 0.75, 1.0), 2.4, 20.0)
+	_add_point_light_3d(parent, c + Vector3(-16, 4.0, 16), Color(1.0, 0.3, 0.2), 2.0, 14.0)
+	_add_point_light_3d(parent, c + Vector3(16, 4.0, -16), Color(0.2, 0.5, 1.0), 2.0, 14.0)
+
+	# Drivable & Transformable Giant Mech in the Sky Arena
+	var mech_script := load("res://Scripts/TransformerMech.gd") as GDScript
+	if mech_script:
+		var mech := CharacterBody3D.new()
+		mech.name = "TransformerMech"
+		mech.set_script(mech_script)
+		mech.position = c + Vector3(0.0, 0.1, -14.0)
+		parent.add_child(mech)
 
 
 
@@ -2213,6 +2360,9 @@ func _build_2d_environment() -> void:
 	_add_2d_wall_neon(env_2d, Vector2(0, 0),       Vector2(32, 288), wall_col, inner_edge) # B
 	_add_2d_wall_neon(env_2d, Vector2(128, 128),   Vector2(256, 32), wall_col, inner_edge) # C
 
+	# Second 2D Arena — top-down shadow of the 48x48 m Sky Arena at (0, -1792)
+	_build_sky_2d_arena(env_2d)
+
 	# --- Players (spawn from NetworkManager.get_roster()) ---
 	_spawned_2d.clear()
 	var roster_2d := NetworkManager.get_roster()
@@ -2281,6 +2431,68 @@ func _build_2d_spawn_pad(parent: Node2D, pos: Vector2, team_col: Color) -> void:
 	glow.texture = _generate_radial_gradient_texture()
 	glow.texture_scale = 1.2
 	pad.add_child(glow)
+
+
+## 2D projection (32 px = 1 m) of the 48x48 m Sky Arena centered at (0, 4, -56).
+## Center in 2D = (0, -1792), interior = [-768, 768] x [-2560, -1024].
+func _build_sky_2d_arena(parent: Node2D) -> void:
+	var c := Vector2(0.0, -1792.0)
+	var half := 768.0
+	var size := 1536.0
+
+	var bg := ColorRect.new()
+	bg.size = Vector2(2400.0, 2200.0)
+	bg.position = c - Vector2(1200.0, 1100.0)
+	bg.color = Color(0.02, 0.03, 0.07)
+	parent.add_child(bg)
+
+	# 4 m (128 px) cyan floor grid
+	var grid_col := Color(0.12, 0.55, 0.95, 0.35)
+	for i in range(-24, 25, 4):
+		var g: float = float(i) * 32.0
+		var vline := ColorRect.new()
+		vline.size = Vector2(2.0, size)
+		vline.position = c + Vector2(g - 1.0, -half)
+		vline.color = grid_col
+		parent.add_child(vline)
+		var hline := ColorRect.new()
+		hline.size = Vector2(size, 2.0)
+		hline.position = c + Vector2(-half, g - 1.0)
+		hline.color = grid_col
+		parent.add_child(hline)
+
+	var wall_col   := Color(0.09, 0.11, 0.17)
+	var outer_col  := Color(0.11, 0.13, 0.20)
+	var trim_red   := Color(1.0, 0.2, 0.1)
+	var trim_blue  := Color(0.15, 0.45, 1.0)
+	var edge_cyan  := Color(0.2, 0.85, 1.0)
+
+	# Outer border walls
+	_add_2d_wall_neon(parent, c + Vector2(0, -half - 16.0), Vector2(size + 32.0, 32.0), outer_col, trim_red)
+	_add_2d_wall_neon(parent, c + Vector2(0,  half + 16.0), Vector2(size + 32.0, 32.0), outer_col, trim_blue)
+	_add_2d_wall_neon(parent, c + Vector2(-half - 16.0, 0), Vector2(32.0, size + 32.0), outer_col, trim_red)
+	_add_2d_wall_neon(parent, c + Vector2( half + 16.0, 0), Vector2(32.0, size + 32.0), outer_col, trim_blue)
+
+	# 4 Corner beacon towers + 4 quadrant L-walls + 4 support pillars
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			_add_2d_wall_neon(parent, c + Vector2(sx * (half - 16.0), sz * (half - 16.0)), Vector2(64.0, 64.0), outer_col, edge_cyan)
+			_add_2d_wall_neon(parent, c + Vector2(sx * 448.0, sz * 480.0), Vector2(256.0, 32.0), wall_col, edge_cyan)
+			_add_2d_wall_neon(parent, c + Vector2(sx * 560.0, sz * 368.0), Vector2(32.0, 256.0), wall_col, edge_cyan)
+			_add_2d_wall_neon(parent, c + Vector2(sx * 272.0, sz * 272.0), Vector2(51.2, 51.2), wall_col, edge_cyan)
+
+	# Central citadel visual marker (open floor / non-blocking outline)
+	var cit_col := Color(0.2, 0.85, 1.0, 0.45)
+	for strip in [
+			[c + Vector2(-192.0, -192.0), Vector2(384.0, 4.0)],
+			[c + Vector2(-192.0,  188.0), Vector2(384.0, 4.0)],
+			[c + Vector2(-192.0, -192.0), Vector2(4.0, 384.0)],
+			[c + Vector2( 188.0, -192.0), Vector2(4.0, 384.0)]]:
+		var cr := ColorRect.new()
+		cr.position = strip[0]
+		cr.size = strip[1]
+		cr.color = cit_col
+		parent.add_child(cr)
 
 
 func _add_2d_wall_neon(parent: Node2D, pos: Vector2, sz: Vector2, col: Color, neon_col: Color) -> void:

@@ -31,9 +31,12 @@ func _process_prof(delta: float) -> void:
 		return
 		
 	if _current_preset == 0:
-		# Overview
-		global_position = global_position.lerp(Vector2.ZERO, 5.0 * delta)
-		zoom = zoom.lerp(Vector2(0.95, 0.95), 5.0 * delta)
+		# Overview — follow whichever 2D arena the target is in (Inner vs Sky Arena)
+		var in_sky := target != null and target.global_position.y < -704.0
+		var overview_pos := Vector2(0.0, -1792.0) if in_sky else Vector2.ZERO
+		var overview_zoom := Vector2(0.55, 0.55) if in_sky else Vector2(0.95, 0.95)
+		global_position = global_position.lerp(overview_pos, 5.0 * delta)
+		zoom = zoom.lerp(overview_zoom, 5.0 * delta)
 		rotation = lerp_angle(rotation, 0.0, 5.0 * delta)
 	else:
 		# First-Person / Follow View — the target (the human's fighter) looking at

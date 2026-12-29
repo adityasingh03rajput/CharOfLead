@@ -73,9 +73,10 @@ var _ai_target: bool = false   # target is driven by AIController (no human mous
 var _auto_follow: bool = false # target is human P2 (numpad): chase its facing while it walks
 var manual_yaw_serial: int = 0 # bumped whenever a human steers the view (mouse / arrows)
 var _steer_hold: float = 0.0   # > 0 after a human mouse/arrow steer: auto-follow yields to it
-## OFF: Blue's camera behaves exactly like Red's — moving never turns the view, only the
-## mouse / arrow keys do.  ON: the view swings in behind Blue's back while he walks.
-var p2_chase_camera: bool = false
+## Free Fire style chase camera: smoothly swings behind the character's movement
+## direction while walking/flying, yielding immediately to mouse look or RMB aim.
+@export var chase_camera: bool = true
+var p2_chase_camera: bool = true
 
 # Target switching (V key / set_targets from Main)
 var _all_targets: Array[Node3D] = []
@@ -238,23 +239,17 @@ func _physics_process_prof(delta: float) -> void:
 		_turn = _damp(_turn, 0.0, 10.0, delta)
 	var body: CharacterBody3D = target as CharacterBody3D
 	var speed: float = body.velocity.length() if body else _node_speed(target)
-	# Human P2 (Blue, numpad) target: no mouse steers this rig while Blue walks, so
-	# chase Blue's own facing as soon as he moves — the view swings in behind his
-	# walk direction instead of leaving him walking out of frame.
+	# Free Fire style chase camera: smoothly swing behind the character's movement
+	# direction when moving, yielding to manual mouse/arrow steering and RMB aim.
 	_steer_hold = maxf(_steer_hold - delta, 0.0)
 	_auto_follow = false
 	if not _ai_target:
-		var tpid = target.get("player_id")
-		_auto_follow = p2_chase_camera and tpid != null and int(tpid) == 2 and speed > 0.8 and _steer_hold <= 0.0
+		_auto_follow = chase_camera and speed > 0.8 and _steer_hold <= 0.0 and _aim < 0.5
 	if _auto_follow:
 		var vyh = target.get("_visual_yaw")
 		if vyh != null:
 			var want_h: float = float(vyh)
-			var d_h: float = wrapf(want_h - _yaw, -PI, PI)
-			if absf(d_h) > 2.6:
-				_yaw = want_h
-			else:
-				_yaw = lerp_angle(_yaw, want_h, 1.0 - exp(-6.0 * delta))
+			_yaw = lerp_angle(_yaw, want_h, 1.0 - exp(-4.0 * delta))
 		_turn = _damp(_turn, 0.0, 10.0, delta)
 	# AEGIS arrow-key steer + aim (AEGIS: WASD move, arrows steer / aim).
 	if not _ai_target:

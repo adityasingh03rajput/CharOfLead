@@ -129,6 +129,7 @@ func reset_state(spawn_pos: Vector3) -> void:
 
 # ── Body-Hopping (P2) ─────────────────────────────────────────────────────────
 var is_idle_clone: bool = false
+var in_mech: bool = false
 var clone_number:  int  = 0
 static var active_clones:  Array = []
 static var clone_counter:  int   = 0
@@ -389,6 +390,9 @@ func _physics_process(delta: float) -> void:
 
 
 func _physics_process_prof(delta: float) -> void:
+	if in_mech:
+		velocity = Vector3.ZERO
+		return
 	if NetworkManager.is_online and not is_multiplayer_authority():
 		_remote_anim(delta)
 		return

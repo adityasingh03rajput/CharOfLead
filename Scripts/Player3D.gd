@@ -75,6 +75,12 @@ var _glue_grenade: Node3D = null
 var _glue_hand_grenade: MeshInstance3D = null
 var _glue_throwing: bool = false
 var _glue_held: bool = false
+var _cross_arena_portal_used: bool = false
+var _portal_cd: float = 0.0
+var _portal_busy: bool = false
+var _o_prev: bool = false
+var _k1_prev: bool = false
+var _k2_prev: bool = false
 var _f6_prev: bool = false
 
 
@@ -441,6 +447,7 @@ func _physics_process_prof(delta: float) -> void:
 	if _implant_cd > 0.0: _implant_cd -= delta
 	if glue_t > 0.0: glue_t = maxf(glue_t - delta, 0.0)
 	if _glue_cd > 0.0: _glue_cd -= delta
+	if _portal_cd > 0.0: _portal_cd = maxf(_portal_cd - delta, 0.0)
 
 	var on_floor := is_on_floor()
 	var ai_inp: Dictionary = {}
@@ -1205,6 +1212,7 @@ func _exit_tree() -> void:
 ## sets facing), release to throw a quick grenade that expands at the locked spot.
 ## F6 toggles Smart Throw (one tap = instant deploy in front, no preview).
 func _update_glue_input() -> void:
+	_update_glue_portal()
 	var f6: bool = GameManager.is_bound_pressed("p2_smart")
 	if f6 and not _f6_prev:
 		glue_smart_throw = not glue_smart_throw
@@ -1255,6 +1263,114 @@ func _cancel_glue_preview() -> void:
 		_glue_preview.visible = false
 	if _glue_hand_grenade != null and is_instance_valid(_glue_hand_grenade):
 		_glue_hand_grenade.visible = false
+
+
+func _update_glue_portal() -> void:
+	if player_id != 2 or is_idle_clone or _is_dead or _has_won or _portal_busy:
+		return
+	var nearest: Node3D = null
+	var best_d := 4.5
+	for w in get_tree().get_nodes_in_group("glue_walls"):
+		if w is Node3D and is_instance_valid(w) and int(w.get("owner_id")) == player_id and not bool(w.get("_ending")):
+			var d := global_position.distance_to(w.global_position)
+			if d < best_d:
+				best_d = d
+				nearest = w
+			elif bool(w.get("portal_open")):
+				w.call("set_portal_open", false, _cross_arena_portal_used)
+			elif w.has_method("set_portal_hint"):
+				w.call("set_portal_hint", false)
+
+	var p_down := Input.is_physical_key_pressed(KEY_P)
+	var p_just := p_down and not _o_prev
+	_o_prev = p_down
+
+	var k1_down := Input.is_physical_key_pressed(KEY_1)
+	var k1_just := k1_down and not _k1_prev
+	_k1_prev = k1_down
+
+	var k2_down := Input.is_physical_key_pressed(KEY_2)
+	var k2_just := k2_down and not _k2_prev
+	_k2_prev = k2_down
+
+	if nearest == null:
+		return
+
+	var is_open := bool(nearest.get("portal_open"))
+	var mode := int(nearest.get("portal_target"))
+	if p_just:
+		if not is_open:
+			mode = 0 if _cross_arena_portal_used else 1
+			nearest.call("set_portal_open", true, _cross_arena_portal_used, mode)
+		elif mode == 1:
+			nearest.call("set_portal_open", true, _cross_arena_portal_used, 0)
+		else:
+			nearest.call("set_portal_open", false, _cross_arena_portal_used)
+		return
+	elif not is_open and nearest.has_method("set_portal_hint"):
+		nearest.call("set_portal_hint", true)
+
+	if not is_open:
+		return
+
+	if k1_just:
+		nearest.call("set_portal_open", true, _cross_arena_portal_used, 0)
+	elif k2_just and not _cross_arena_portal_used:
+		nearest.call("set_portal_open", true, _cross_arena_portal_used, 1)
+
+	# Walk-in auto-enter (no extra click required once portal is open)
+	if best_d <= 1.35 and _portal_cd <= 0.0:
+		_do_stealth_portal_transition(nearest, int(nearest.get("portal_target")))
+
+
+func _do_stealth_portal_transition(wall: Node3D, target_mode: int) -> void:
+	_portal_busy = true
+	_portal_cd = 1.8
+	var rig := _rig()
+	if rig != null:
+		var tw_in := create_tween()
+		tw_in.tween_property(rig, "scale", Vector3(0.12, 1.35, 0.12), 0.18).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+		await tw_in.finished
+
+	if _is_dead or _has_won:
+		_portal_busy = false
+		return
+
+	var cur_sky := global_position.z < -22.0
+	var dest_sky := cur_sky
+	if target_mode == 1 and not _cross_arena_portal_used:
+		_cross_arena_portal_used = true
+		dest_sky = not cur_sky
+
+	var dest := _pick_safe_portal_spot(dest_sky)
+	if is_instance_valid(wall):
+		wall.call("set_portal_open", false, _cross_arena_portal_used)
+
+	# Soft landing above the random spot with gentle descent & smooth scale-in (no exit portal)
+	global_position = dest + Vector3(0.0, 2.2, 0.0)
+	velocity = Vector3(0.0, -2.5, 0.0)
+	if rig != null:
+		rig.scale = _size_vec() * 0.08
+		var tw_out := create_tween()
+		tw_out.tween_property(rig, "scale", _size_vec(), 0.45).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+		await tw_out.finished
+	_portal_busy = false
+
+
+func _pick_safe_portal_spot(in_sky: bool) -> Vector3:
+	var space := get_world_3d().direct_space_state
+	var fallback := Vector3(0.0, 4.9, -68.0) if in_sky else Vector3(8.0, 0.9, -8.0)
+	for _i in 24:
+		var rx := randf_range(-21.0, 21.0) if in_sky else randf_range(-10.0, 10.0)
+		var rz := randf_range(-77.0, -35.0) if in_sky else randf_range(-10.0, 10.0)
+		var top_y := 18.0 if in_sky else 12.0
+		var floor_y := 4.0 if in_sky else 0.0
+		var q := PhysicsRayQueryParameters3D.create(Vector3(rx, top_y, rz), Vector3(rx, floor_y - 1.0, rz))
+		q.collision_mask = 1
+		var hit := space.intersect_ray(q)
+		if hit and absf(hit.position.y - floor_y) < 0.6:
+			return Vector3(rx, hit.position.y + 0.15, rz)
+	return fallback
 
 
 func _glue_cam_basis() -> Dictionary:

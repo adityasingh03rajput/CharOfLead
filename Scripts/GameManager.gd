@@ -429,7 +429,14 @@ func restart() -> void:
 	_start_random_timer()
 
 
+var auto_swap_enabled: bool = false
+
+
 func _start_random_timer() -> void:
+	if not auto_swap_enabled:
+		timer.stop()
+		_warning_timer.stop()
+		return
 	var nm = get_node_or_null("/root/NetworkManager")
 	if nm and nm.is_online and not nm.is_host:
 		timer.stop()
@@ -519,6 +526,11 @@ func get_health(player_id: int) -> float:
 func apply_damage(target_id: int, amount: float, from_pos: Vector3 = Vector3.ZERO, kind: String = "") -> void:
 	if _is_over or not _health.has(target_id):
 		return
+	if is_3d_mode and kind != "zone":
+		var grp := "p1_body_3d" if target_id == 1 else "p2_body_3d"
+		for n in get_tree().get_nodes_in_group(grp):
+			if n is Node3D and not bool(n.get("is_idle_clone")) and bool(n.get_meta("in_own_safe_zone", false)):
+				return
 	# 3D duels: the defending side (P2) carries the AEGIS shield kit. Every hit
 	# is offered to it first (Aegis Field absorb / guard / parry / evade i-frames).
 	if is_3d_mode and target_id == 2:
@@ -612,6 +624,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	if _is_over:
 		return
 	if event.is_action_pressed("force_swap"):
+		if is_3d_mode:
+			for p2 in get_tree().get_nodes_in_group("p2_body_3d"):
+				if p2 is Node3D and not bool(p2.get("is_idle_clone")):
+					for w in get_tree().get_nodes_in_group("glue_walls"):
+						if w is Node3D and is_instance_valid(w) and not bool(w.get("_ending")) and (p2 as Node3D).global_position.distance_to(w.global_position) < 4.5:
+							return
 		timer.stop()
 		_warning_timer.stop()
 		swap_dimension()

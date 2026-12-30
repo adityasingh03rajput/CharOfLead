@@ -2025,9 +2025,10 @@ func _build_3d_environment() -> void:
 	env_3d.add_child(_inner_walls_3d)
 	_rebuild_inner_walls_3d()
 
-	# === SPAWN PADS (Stylized multi-ring glowing platforms) ===
-	_build_stylized_spawn_pad(env_3d, Vector3(-8, 0, 8), Color(1.0, 0.15, 0.1))
-	_build_stylized_spawn_pad(env_3d, Vector3(8, 0, -8), Color(0.15, 0.45, 1.0))
+	# === SPAWN PADS / SAFE ZONES (Stylized multi-ring glowing platforms) ===
+	_safe_zones.clear()
+	_build_stylized_spawn_pad(env_3d, Vector3(-8, 0, 8), Color(1.0, 0.15, 0.1), 1)
+	_build_stylized_spawn_pad(env_3d, Vector3(8, 0, -8), Color(0.15, 0.45, 1.0), 2)
 
 	# === SECOND ARENA (Distant 48x48 m Sky Fortress — flight-only access) ===
 	_build_sky_arena(env_3d)
@@ -2068,10 +2069,6 @@ func _build_3d_environment() -> void:
 	cam.call("set_targets", [human3d, other3d])
 	if cam.has_method("reset_view"):
 		cam.call("reset_view")
-
-	# Parked COL vehicle prop in the south-east corner (skip with --noveh)
-	if not ("--noveh" in OS.get_cmdline_user_args()):
-		_spawn_col_vehicle(env_3d)
 
 
 ## Builds a larger, more complex 48x48 m Sky Arena separated by a ~20 m void gap
@@ -2131,7 +2128,7 @@ func _build_sky_arena(parent: Node3D) -> void:
 	for dir_x in [-1.0, 1.0]:
 		var ramp := StaticBody3D.new()
 		ramp.position = c + Vector3(dir_x * 10.5, 1.4, 0.0)
-		ramp.rotation_degrees = Vector3(0.0, 0.0, dir_x * 17.0)
+		ramp.rotation_degrees = Vector3(0.0, 0.0, -dir_x * 17.0)
 		parent.add_child(ramp)
 		var rshape := BoxShape3D.new()
 		rshape.size = Vector3(10.0, 0.4, 4.0)
@@ -2161,14 +2158,13 @@ func _build_sky_arena(parent: Node3D) -> void:
 	_add_point_light_3d(parent, c + Vector3(-16, 4.0, 16), Color(1.0, 0.3, 0.2), 2.0, 14.0)
 	_add_point_light_3d(parent, c + Vector3(16, 4.0, -16), Color(0.2, 0.5, 1.0), 2.0, 14.0)
 
-	# Drivable & Transformable Giant Mech in the Sky Arena
-	var mech_script := load("res://Scripts/TransformerMech.gd") as GDScript
-	if mech_script:
-		var mech := CharacterBody3D.new()
-		mech.name = "TransformerMech"
-		mech.set_script(mech_script)
-		mech.position = c + Vector3(0.0, 0.1, -14.0)
-		parent.add_child(mech)
+	# Sky Arena Safe Zones (Red SW, Blue NE)
+	_build_stylized_spawn_pad(parent, c + Vector3(-18.0, 0.0, 18.0), Color(1.0, 0.15, 0.1), 1)
+	_build_stylized_spawn_pad(parent, c + Vector3( 18.0, 0.0,-18.0), Color(0.15, 0.45, 1.0), 2)
+
+	# Drivable Green Crane Truck in the Sky Arena (moved from first arena; skip with --noveh)
+	if not ("--noveh" in OS.get_cmdline_user_args()):
+		_spawn_col_vehicle(parent, c + Vector3(0.0, 0.0, -14.0))
 
 
 
@@ -2243,10 +2239,55 @@ func _add_point_light_3d(parent: Node3D, pos: Vector3, col: Color, energy: float
 	parent.add_child(pl)
 
 
-func _build_stylized_spawn_pad(parent: Node3D, pos: Vector3, team_col: Color) -> void:
+var _safe_zones: Array[Dictionary] = []
+var _safe_zone_t: float = 0.0
+
+
+func _process(delta: float) -> void:
+	if _safe_zones.is_empty() or not GameManager or not GameManager.is_3d_mode:
+		return
+	var do_dmg := false
+	_safe_zone_t += delta
+	if _safe_zone_t >= 0.5:
+		_safe_zone_t = 0.0
+		do_dmg = true
+	var can_apply := not NetworkManager.is_online or NetworkManager.is_host
+	for pair in [[1, p1_3d], [2, p2_3d]]:
+		var pid: int = pair[0]
+		var body: CharacterBody3D = pair[1]
+		if body == null or not is_instance_valid(body) or bool(body.get("_is_dead")):
+			continue
+		var in_own := false
+		var in_enemy := false
+		var ep: Vector3 = Vector3.ZERO
+		var bp := body.global_position
+		for z in _safe_zones:
+			var zp: Vector3 = z["pos"]
+			var h: float = float(z["half"])
+			if absf(bp.x - zp.x) <= h and absf(bp.z - zp.z) <= h and bp.y >= zp.y - 0.5 and bp.y <= zp.y + 3.2:
+				if int(z["owner_id"]) == pid:
+					in_own = true
+				else:
+					in_enemy = true
+					ep = zp
+		body.set_meta("in_own_safe_zone", in_own)
+		if do_dmg and can_apply and in_enemy:
+			GameManager.apply_damage(pid, 6.0, ep, "zone")
+
+
+func _build_stylized_spawn_pad(parent: Node3D, pos: Vector3, team_col: Color, owner_id: int = 0) -> void:
 	var pad_node := Node3D.new()
 	pad_node.position = pos
 	parent.add_child(pad_node)
+	if owner_id > 0:
+		_safe_zones.append({"owner_id": owner_id, "pos": pos, "half": 1.85})
+		var lbl := Label3D.new()
+		lbl.text = "RED SAFE ZONE" if owner_id == 1 else "BLUE SAFE ZONE"
+		lbl.position = Vector3(0.0, 2.3, 0.0)
+		lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		lbl.font_size = 28
+		lbl.modulate = team_col.lightened(0.25)
+		pad_node.add_child(lbl)
 
 	# Base metallic platform
 	var base_mat := _mat_metallic(Color(0.12, 0.14, 0.2), 0.8, 0.2)
@@ -3336,14 +3377,14 @@ func _run_bench() -> void:
 ## Instances the Blender-made COL vehicle (Assets/Veh_GreenCrane.glb) under the 3D
 ## environment with a solid box collider. Returns the spawned root, or null when
 ## the asset is missing (the game then simply runs without the prop).
-func _spawn_col_vehicle(parent: Node3D) -> Node3D:
+func _spawn_col_vehicle(parent: Node3D, spawn_pos: Vector3 = VEH_SPAWN_POS) -> Node3D:
 	if parent == null or not ResourceLoader.exists(VEH_SCENE_PATH):
 		return null
 	var truck_script := preload("res://Scripts/DrivableTruck.gd")
 	var veh := CharacterBody3D.new()
 	veh.set_script(truck_script)
 	parent.add_child(veh)
-	var ok: bool = bool(veh.call("setup", VEH_SCENE_PATH, VEH_SPAWN_POS, VEH_SPAWN_YAW_DEG))
+	var ok: bool = bool(veh.call("setup", VEH_SCENE_PATH, spawn_pos, VEH_SPAWN_YAW_DEG))
 	if not ok:
 		veh.queue_free()
 		return null

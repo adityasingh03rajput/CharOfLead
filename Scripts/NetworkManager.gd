@@ -36,7 +36,8 @@ var net_tick: int = 0
 
 # Authoritative roster: pid <-> Godot MultiplayerAPI peer_id.
 var _roster: Dictionary = {}       # pid (int) -> peer_id (int)
-var _peer_to_pid: Dictionary = {}  # peer_id (int) -> pid (int)
+var _peer_to_pid: Dictionary = {}
+var _ready_peers: Dictionary = {}  # clients that finished _start_game() and are ready for RPCs  # peer_id (int) -> pid (int)
 var _next_pid: int = 2
 var _netbus_handlers: Dictionary = {}
 # Step 2: per-peer NetBus flood protection.
@@ -219,6 +220,7 @@ func _dispatch_netbus(envelope: Dictionary, sender_peer: int) -> void:
 			for entry in incoming:
 				if entry is Dictionary and entry.has("pid") and entry.has("peer_id"):
 					_register_pid(int(entry["pid"]), int(entry["peer_id"]), false)
+		roster_changed.emit(get_roster())
 	if "--netbus-debug" in OS.get_cmdline_user_args() or "--netbus-debug" in OS.get_cmdline_args():
 		print("[NETBUS] t=%s s=%d pid=%d from=%d is_host=%s roster=%s" % [t, int(envelope.get("s", -1)), int(envelope.get("pid", -1)), sender_peer, str(is_host), str(get_roster())])
 	netbus_message.emit(t, payload, sender_peer, envelope)
@@ -255,7 +257,10 @@ func _assign_role_to_peer(peer_id: int, pid: int, map_id: int = 0) -> void:
 	# Legacy RPC kept intact: 2P clients/Main.gd still receive the same payload.
 	rpc_id(peer_id, "_rpc_assign_role", pid, map_id)
 	# NetBus roster keeps every peer's pid <-> peer_id map in sync for N players.
-	broadcast("roster", {"roster": get_roster(), "server_pid": _local_pid, "map": map_id})
+	var roster_payload := {"roster": get_roster(), "server_pid": _local_pid, "map": map_id}
+	broadcast("roster", roster_payload)
+	# Unicast too: the fresh peer is not always in multiplayer.get_peers() yet.
+	send_to_peer(peer_id, "roster", roster_payload)
 
 
 # ── Transport factory (clean hooks: websocket / enet / webrtc) ────────────────
@@ -577,6 +582,7 @@ func stop() -> void:
 	net_tick        = 0
 	_roster.clear()
 	_peer_to_pid.clear()
+	_ready_peers.clear()
 	_next_pid = 2
 	if multiplayer:
 		if multiplayer.peer_connected.is_connected(_on_peer_connected):
@@ -727,6 +733,7 @@ func _on_peer_disconnected(id: int) -> void:
 		_peer_to_pid.erase(id)
 		roster_changed.emit(get_roster())
 		peer_left.emit(pid, id)
+	_ready_peers.erase(id)
 	if is_host:
 		broadcast("peer_left", {"pid": pid, "peer_id": id})
 	peer_disconnected.emit()
@@ -749,6 +756,10 @@ signal match_start_received
 
 
 ## Called by Main.gd on both peers after _start_game() completes building scenes.
+func is_peer_ready(peer_id: int) -> bool:
+	return _ready_peers.has(int(peer_id))
+
+
 func notify_client_ready() -> void:
 	if not is_online: return
 	if is_host:
@@ -763,6 +774,7 @@ func notify_client_ready() -> void:
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_client_ready() -> void:
 	if is_host:
+		_ready_peers[int(remote_peer_id)] = true
 		is_game_started = true
 		client_ready_for_sync.emit(remote_peer_id)
 		for peer_id in multiplayer.get_peers():

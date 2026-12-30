@@ -70,6 +70,8 @@ func _ready() -> void:
 	menu_instance = (load("res://Scripts/MainMenu.gd") as GDScript).new()
 	add_child(menu_instance)
 	menu_instance.play_requested.connect(_start_game)
+	if NetworkManager and NetworkManager.has_signal("roster_changed") and not NetworkManager.roster_changed.is_connected(_on_roster_changed):
+		NetworkManager.roster_changed.connect(_on_roster_changed)
 	
 	if "--test-visuals" in OS.get_cmdline_user_args() or "--test-visuals" in OS.get_cmdline_args():
 		_run_visual_test_sequence()
@@ -122,6 +124,8 @@ func _ready() -> void:
 		_run_netsec_probe()
 	if "--match-probe" in OS.get_cmdline_user_args() or "--match-probe" in OS.get_cmdline_args():
 		_run_match_probe()
+	if "--netstat" in OS.get_cmdline_user_args() or "--netstat" in OS.get_cmdline_args():
+		_run_netstat()
 
 	_apply_cli_network()
 
@@ -256,6 +260,50 @@ func _run_match_probe() -> void:
 	await NetworkManager.cancel_match()
 	_slog("[MATCH] DONE")
 	get_tree().quit()
+
+
+## --netstat: live 3-process ENet state snapshot (server + N clients).
+## Optional: --netstat-sec=6, --netstat-hit=pid:amount (authority damage test).
+func _run_netstat() -> void:
+	var sec := 6.0
+	var hit_pid := 0
+	var hit_amt := 0.0
+	var quit_after := ("--netstat-quit" in OS.get_cmdline_user_args())
+	for a in OS.get_cmdline_user_args():
+		var arg := str(a)
+		if arg.begins_with("--netstat-sec="):
+			sec = maxf(1.0, float(arg.trim_prefix("--netstat-sec=")))
+		elif arg.begins_with("--netstat-hit="):
+			var parts := arg.trim_prefix("--netstat-hit=").split(":")
+			if parts.size() == 2:
+				hit_pid = int(parts[0])
+				hit_amt = float(parts[1])
+	await get_tree().create_timer(maxf(0.5, sec - 2.0)).timeout
+	if hit_pid > 0 and hit_amt > 0.0 and NetworkManager.is_server_authority():
+		GameManager.apply_damage(hit_pid, hit_amt, 1, "netstat")
+		_slog("[NETSTAT] hit pid=%d amt=%.1f roster=%s health=%s round=%s over=%s" % [hit_pid, hit_amt, str(NetworkManager.get_roster()), str(GameManager.get_health_map()), GameManager.round_state, str(GameManager._is_over)])
+	for cycle in 3:
+		if cycle > 0:
+			await get_tree().create_timer(2.0).timeout
+		var roster := NetworkManager.get_roster()
+		var pids: Array = []
+		for e in roster:
+			pids.append(int(e.get("pid", 0)))
+		var hp: Dictionary = {}
+		var pos3: Dictionary = {}
+		for pid in pids:
+			hp[pid] = GameManager.get_health(pid)
+			var b := _node_for_pid_3d(pid)
+			if b:
+				pos3[pid] = [snappedf(b.global_position.x, 0.01), snappedf(b.global_position.y, 0.01), snappedf(b.global_position.z, 0.01)]
+		_slog("[NETSTAT] mode=%s pid=%d online=%s round=%s over=%s roster=%s spawned3d=%s spawned2d=%s hp=%s pos3d=%s snap=%s" % [
+			"server" if NetworkManager.is_server_authority() else "client",
+			NetworkManager.local_pid(), str(NetworkManager.is_online),
+			GameManager.round_state, str(GameManager._is_over), str(pids),
+			str(_spawned_3d.keys()), str(_spawned_2d.keys()), str(hp), str(pos3),
+			str(get_snapshot_stats())])
+	if quit_after:
+		get_tree().quit()
 
 
 func _run_visual_test_sequence() -> void:
@@ -1777,6 +1825,10 @@ func _cli_on_match_start() -> void:
 
 
 func _start_game() -> void:
+	if env_3d and is_instance_valid(env_3d):
+		if _spawned_3d.is_empty():
+			_sync_roster_bodies()
+		return
 	if menu_instance and is_instance_valid(menu_instance):
 		menu_instance.queue_free()
 		menu_instance = null
@@ -1941,6 +1993,8 @@ func apply_match_snapshot(snap: Dictionary) -> void:
 func _on_netbus_match_snapshot(_t: String, payload: Dictionary, _sender_peer: int, _env: Dictionary) -> void:
 	if NetworkManager.is_server_authority():
 		return
+	if _spawned_3d.is_empty() and NetworkManager.is_online:
+		_start_game()
 	apply_match_snapshot(payload)
 
 
@@ -2457,7 +2511,65 @@ func _on_client_ready_for_sync(peer_id: int) -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_sync_full_match_state(snap: Dictionary) -> void:
+	if _spawned_3d.is_empty() and NetworkManager.is_online:
+		_start_game()
 	apply_match_snapshot(snap)
+
+
+## Late-join / roster-growth sync: spawn any missing bodies for newly registered
+## PIDs without rebuilding the arena or dropping existing players.
+func _sync_roster_bodies() -> void:
+	if not env_3d or not is_instance_valid(env_3d) or not env_2d or not is_instance_valid(env_2d):
+		return
+	var roster := NetworkManager.get_roster()
+	var count := maxi(roster.size(), 1)
+	var extra_idx := 0
+	for entry in roster:
+		var pid := int(entry.get("pid", 0))
+		if pid <= 0:
+			continue
+		var col := _player_color(pid, extra_idx)
+		if pid >= 3:
+			extra_idx += 1
+		if not _spawned_3d.has(pid) or not is_instance_valid(_spawned_3d[pid]):
+			var b3 := _make_player_3d(pid, pid == 1, _spawn_pos_3d(pid, count), col)
+			env_3d.add_child(b3)
+			_spawned_3d[pid] = b3
+			if pid == 1:
+				p1_3d = b3
+			elif pid == 2:
+				p2_3d = b3
+		if not _spawned_2d.has(pid) or not is_instance_valid(_spawned_2d[pid]):
+			var p3 := _spawn_pos_3d(pid, count)
+			var b2 := _make_player_2d(pid, pid == 2, Vector2(p3.x * 32.0, p3.z * 32.0), col)
+			env_2d.add_child(b2)
+			_add_2d_player_glow(b2, col)
+			_spawned_2d[pid] = b2
+			if pid == 1:
+				p1_2d = b2
+			elif pid == 2:
+				p2_2d = b2
+	_setup_network_authorities()
+	var cam3d = env_3d.get_node_or_null("Camera3D")
+	if cam3d and cam3d.has_method("set_targets"):
+		var human3d: Node3D = _human_3d()
+		var other3d: Node3D = p2_3d if human3d == p1_3d else p1_3d
+		cam3d.set("target", human3d)
+		cam3d.call("set_targets", [human3d, other3d])
+	var cam2d = env_2d.get_node_or_null("Camera2D")
+	if cam2d:
+		cam2d.set("target", _human_2d())
+
+
+func _on_roster_changed(_roster: Array) -> void:
+	if GameManager:
+		GameManager.ensure_roster()
+	if not NetworkManager.is_online or NetworkManager.is_server_authority():
+		return
+	if _spawned_3d.is_empty():
+		call_deferred("_start_game")
+	else:
+		_sync_roster_bodies()
 
 
 func _setup_network_authorities() -> void:

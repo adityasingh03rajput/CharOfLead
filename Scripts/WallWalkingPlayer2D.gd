@@ -826,8 +826,10 @@ func _physics_process_prof(delta: float) -> void:
 
 	move_and_slide()
 
-	if NetworkManager and NetworkManager.is_online and NetworkManager.is_game_started:
-		rpc("_net_sync", global_position, velocity)
+	if NetworkManager and NetworkManager.is_online and NetworkManager.is_game_started and NetworkManager.is_server_authority():
+		for peer_id in multiplayer.get_peers():
+			if NetworkManager.is_peer_ready(int(peer_id)):
+				rpc_id(int(peer_id), "_net_sync", global_position, velocity)
 
 	# Arrival / stuck detection for the zip (position is now updated).
 	if zipping:

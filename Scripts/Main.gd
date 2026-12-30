@@ -190,6 +190,7 @@ func _apply_cli_network() -> void:
 		if not NetworkManager.match_start_received.is_connected(_cli_on_match_start):
 			NetworkManager.match_start_received.connect(_cli_on_match_start)
 	elif room_code != "":
+		await NetworkManager.fetch_relay_token()
 		var err := NetworkManager.connect_client(cli_transport, room_code, port, room_code)
 		_slog("[NETCLI] join room=%s err='%s'" % [room_code, err])
 

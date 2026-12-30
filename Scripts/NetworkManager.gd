@@ -22,6 +22,7 @@ var is_game_started: bool = false
 var _local_pid:      int  = 1    ## player id of this peer (1=Red, 2=Blue, 3..32=extra)
 var remote_peer_id:  int  = 0    ## legacy 2P shortcut
 var current_room_code: String = ""
+var _relay_token: String = ""  ## short-lived guest token for hardened relay auth
 
 var transport: String = "websocket"  ## "websocket" | "enet" | "webrtc"
 var server_port: int = DEFAULT_PORT
@@ -312,6 +313,47 @@ func _create_peer(kind: String, is_server: bool, target: String = "", port: int 
 	return {"peer": peer, "port": port, "error": ""}
 
 
+func relay_base_url() -> String:
+	for key in ["MATCH_RELAY_URL", "RELAY_URL"]:
+		var v := OS.get_environment(key).strip_edges()
+		if v != "":
+			return v
+	return ""
+
+
+func relay_http_base() -> String:
+	var base := relay_base_url()
+	if base.begins_with("wss://"):
+		return "https://" + base.trim_prefix("wss://")
+	if base.begins_with("ws://"):
+		return "http://" + base.trim_prefix("ws://")
+	if base.begins_with("https://") or base.begins_with("http://"):
+		return base.trim_suffix("/")
+	return "https://sam3.onrender.com"
+
+
+func set_relay_token(tok: String) -> void:
+	_relay_token = tok.strip_edges()
+
+
+## Fetch a short-lived signed guest token from the relay (required by hardened relay).
+func fetch_relay_token() -> bool:
+	var req := HTTPRequest.new()
+	add_child(req)
+	req.timeout_sec = 4.0
+	req.request(relay_http_base() + "/auth/guest", [], HTTPClient.METHOD_GET, "")
+	var result: Array = await req.request_completed
+	req.queue_free()
+	if int(result[0]) != HTTPRequest.RESULT_SUCCESS:
+		return false
+	var body: String = str(result[3].get_string_from_utf8())
+	var parsed: Variant = JSON.parse_string(body)
+	if parsed is Dictionary and str(parsed.get("token", "")) != "":
+		_relay_token = str(parsed["token"])
+		return true
+	return false
+
+
 func _resolve_ws_url(raw: String, port: int) -> String:
 	var s := raw.strip_edges()
 	if s.begins_with("ws://") or s.begins_with("wss://"):
@@ -322,7 +364,13 @@ func _resolve_ws_url(raw: String, port: int) -> String:
 		return "ws://127.0.0.1:%d" % port
 	if s.contains("."):
 		return "ws://%s:%d" % [s, port]
-	return "%s?room=%s" % [DEFAULT_CLOUD_SERVER, s]
+	var base := relay_base_url()
+	if base == "":
+		base = DEFAULT_CLOUD_SERVER
+	var url := "%s?room=%s" % [base.trim_suffix("/"), s]
+	if _relay_token != "":
+		url += "&token=" + _relay_token.uri_encode()
+	return url
 
 
 ## WebRTC hook: pass a WebRTCMultiplayerPeer built by your signaling layer.

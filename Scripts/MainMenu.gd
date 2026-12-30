@@ -354,8 +354,7 @@ func _gow_btn_style(bg: Color, border: Color, selected: bool) -> StyleBoxFlat:
 
 func _add_gow_controls_legend(parent: Control) -> void:
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(360, 0)
-	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.custom_minimum_size = Vector2(360, 42)
 	
 	var ps := StyleBoxFlat.new()
 	ps.bg_color = Color(0.04, 0.06, 0.12, 0.75)
@@ -364,36 +363,27 @@ func _add_gow_controls_legend(parent: Control) -> void:
 	ps.border_width_left = 1; ps.border_width_right = 1
 	ps.border_width_top = 1; ps.border_width_bottom = 1
 	ps.border_color = Color(0.2, 0.4, 0.7, 0.4)
-	ps.content_margin_left = 8
-	ps.content_margin_right = 8
-	ps.content_margin_top = 5
-	ps.content_margin_bottom = 5
 	panel.add_theme_stylebox_override("panel", ps)
 	parent.add_child(panel)
 
-	# Short lines, each auto-wrapped to the panel width: the old 2-column grid of
-	# single-line labels widened the whole nav panel (and the START button) past the
-	# right edge of the screen.
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 2)
-	panel.add_child(vbox)
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 16)
+	grid.add_theme_constant_override("v_separation", 2)
+	panel.add_child(grid)
 
 	var bindings := [
-		"🔴 P1 — [WASD] move · [Space] lift/climb · [C] descend · [Shift] boost · [F] flight · [LMB]/[RMB] fire",
-		"🔴 P1 — [1-5] kit · [Q X E T] · [J] melee · [K] guard · [L] dodge · [V] flip · [U] loop · [Z] reverse · [B] dash · [Alt] drift",
-		"🔴 P1 — brackets [ ] = crouch / prone · [;] detonate",
-		"🔵 P2 — [KP 8/5/4/6] move · [.] punch · [/] jump · [KP Enter] run · [KP 2] crouch · [KP .] prone",
-		"🔵 P2 — [KP 7/9] shrink/giant · [KP 0] stomp · [KP / * -] guard/dodge/field · [KP 1] clone · [KP + then 1-9] hop · [F5] glue wall",
-		"[H] Help · [M] Mute · [F1] Camera · [F2] 2D Cam · [F8] Force Swap · [Ctrl+R] Restart",
+		"🔴 Red: 3D: AEGIS Arsenal · 2D: [F] Grapple ([WASD]+[Space])",
+		"🔵 Blue: 3D: [K][5][L] Shield · 2D: AEGIS Kit [LMB][1-4][Q][X]",
+		"[C]: Camera Cycle | [P]: Force Swap",
+		"[Ctrl+R]: Restart Match",
 	]
 	for txt in bindings:
 		var lbl := Label.new()
 		lbl.text = txt
-		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		lbl.add_theme_font_size_override("font_size", 10)
 		lbl.add_theme_color_override("font_color", Color(0.75, 0.82, 0.95))
-		vbox.add_child(lbl)
+		grid.add_child(lbl)
 
 
 # ====================================================================
@@ -483,6 +473,7 @@ func _on_start_pressed() -> void:
 			if role == 0: role = 1 if (randf() < 0.5) else 2
 			NetworkManager.set_local_pid(role)
 			if _status_lbl: _status_lbl.text = "HOSTING ROOM... WAITING FOR CLIENT TO JOIN"
+			await NetworkManager.fetch_relay_token()
 			NetworkManager.start_host()
 			play_requested.emit()
 		4: # Join Online
@@ -492,5 +483,6 @@ func _on_start_pressed() -> void:
 			if code == "": code = "1050"
 			if _status_lbl: _status_lbl.text = "JOINING ROOM CODE '%s'..." % code
 			NetworkManager.save_last_code(code)
+			await NetworkManager.fetch_relay_token()
 			NetworkManager.start_client(code)
 			play_requested.emit()

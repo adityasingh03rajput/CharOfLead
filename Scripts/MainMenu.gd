@@ -106,13 +106,13 @@ func _build_ui() -> void:
 
 	# 2. Top-Left Title Logo (God of War Ragnarok Style Header)
 	var title_box := VBoxContainer.new()
-	title_box.position = Vector2(80, 50)
+	title_box.position = Vector2(56, 34)
 	title_box.add_theme_constant_override("separation", 0)
 	add_child(title_box)
 
 	var title_lbl := Label.new()
 	title_lbl.text = "DI-WALL"
-	title_lbl.add_theme_font_size_override("font_size", 54)
+	title_lbl.add_theme_font_size_override("font_size", 50)
 	title_lbl.add_theme_color_override("font_color", Color(0.98, 0.98, 1.0))
 	title_box.add_child(title_lbl)
 
@@ -124,8 +124,8 @@ func _build_ui() -> void:
 
 	# 3. Left-Aligned Vertical Navigation Menu Panel (God of War Ragnarok Style)
 	var nav_panel := PanelContainer.new()
-	nav_panel.position = Vector2(65, 165)
-	nav_panel.custom_minimum_size = Vector2(400, 550)
+	nav_panel.position = Vector2(56, 128)
+	nav_panel.custom_minimum_size = Vector2(440, 0)
 
 	var ps := StyleBoxFlat.new()
 	ps.bg_color = Color(0.02, 0.03, 0.07, 0.88)
@@ -141,13 +141,14 @@ func _build_ui() -> void:
 
 	var nav_margin := MarginContainer.new()
 	nav_margin.add_theme_constant_override("margin_left", 16)
-	nav_margin.add_theme_constant_override("margin_top", 16)
+	nav_margin.add_theme_constant_override("margin_top", 14)
 	nav_margin.add_theme_constant_override("margin_right", 16)
-	nav_margin.add_theme_constant_override("margin_bottom", 16)
+	nav_margin.add_theme_constant_override("margin_bottom", 14)
 	nav_panel.add_child(nav_margin)
 
 	var nav_vbox := VBoxContainer.new()
-	nav_vbox.add_theme_constant_override("separation", 14)
+	nav_vbox.custom_minimum_size = Vector2(408, 0)
+	nav_vbox.add_theme_constant_override("separation", 10)
 	nav_margin.add_child(nav_vbox)
 
 	# Primary Action Button (▶ START MATCH)
@@ -158,22 +159,35 @@ func _build_ui() -> void:
 	# Section 1: Select Game Mode
 	_add_gow_section_label(nav_vbox, "GAME MODE")
 	var mode_vbox := VBoxContainer.new()
-	mode_vbox.add_theme_constant_override("separation", 4)
+	mode_vbox.add_theme_constant_override("separation", 5)
 	nav_vbox.add_child(mode_vbox)
 
 	var mode_defs := [
-		["⚔ Local PvP (2 Player)",    Color(0.3, 0.8, 0.4)],
-		["🔴 vs AI (Red Soldier)",    COLORS["accent_red"]],
-		["🔵 vs AI (Blue Assassin)", COLORS["accent_blu"]],
-		["🌐 Host Online Room",       COLORS["accent_net"]],
-		["🔗 Join Online Room",       Color(0.9, 0.5, 0.2)],
-		["🏠 Host Local Match",       Color(0.25, 0.9, 0.75)],
-		["📡 Join Local IP",          Color(0.95, 0.65, 0.2)],
+		["⚔  Local PvP (2 Player)", Color(0.3, 0.8, 0.4)],
+		["🔴 vs AI (Red)",           COLORS["accent_red"]],
+		["🔵 vs AI (Blue)",          COLORS["accent_blu"]],
+		["🌐 Host Online",           COLORS["accent_net"]],
+		["🔗 Join Online",           Color(0.9, 0.5, 0.2)],
+		["🏠 Host Local",            Color(0.25, 0.9, 0.75)],
+		["📡 Join Local IP",         Color(0.95, 0.65, 0.2)],
 	]
-	for i in mode_defs.size():
+	var pvp_btn := _make_gow_toggle_btn(mode_defs[0][0], mode_defs[0][1], Vector2(408, 36))
+	mode_vbox.add_child(pvp_btn)
+	_mode_btns.append(pvp_btn)
+	pvp_btn.pressed.connect(func():
+		_selected_mode = 0
+		_update_selections()
+	)
+
+	var mode_grid := GridContainer.new()
+	mode_grid.columns = 2
+	mode_grid.add_theme_constant_override("h_separation", 6)
+	mode_grid.add_theme_constant_override("v_separation", 5)
+	mode_vbox.add_child(mode_grid)
+	for i in range(1, mode_defs.size()):
 		var def = mode_defs[i]
-		var btn := _make_gow_toggle_btn(def[0], def[1], Vector2(360, 36))
-		mode_vbox.add_child(btn)
+		var btn := _make_gow_toggle_btn(def[0], def[1], Vector2(201, 34))
+		mode_grid.add_child(btn)
 		_mode_btns.append(btn)
 		var idx := i
 		btn.pressed.connect(func():
@@ -184,7 +198,7 @@ func _build_ui() -> void:
 	# Section 2: Map Arena Selection
 	_add_gow_section_label(nav_vbox, "MAP ARENA")
 	var map_grid := GridContainer.new()
-	map_grid.columns = 2
+	map_grid.columns = 4
 	map_grid.add_theme_constant_override("h_separation", 6)
 	map_grid.add_theme_constant_override("v_separation", 6)
 	nav_vbox.add_child(map_grid)
@@ -197,7 +211,9 @@ func _build_ui() -> void:
 	]
 	for i in map_defs.size():
 		var def = map_defs[i]
-		var btn := _make_gow_toggle_btn(def[0], def[1], Vector2(177, 34))
+		var btn := _make_gow_toggle_btn(def[0], def[1], Vector2(97, 34))
+		btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		btn.add_theme_font_size_override("font_size", 11)
 		map_grid.add_child(btn)
 		_map_btns.append(btn)
 		var idx := i
@@ -209,12 +225,12 @@ func _build_ui() -> void:
 	_custom_map_box = VBoxContainer.new()
 	_custom_map_box.add_theme_constant_override("separation", 4)
 	nav_vbox.add_child(_custom_map_box)
-	_build_map_btn = _make_gow_toggle_btn("🛠  BUILD CUSTOM PLANES (F7 in-game)", Color(0.20, 0.85, 0.95), Vector2(360, 34))
+	_build_map_btn = _make_gow_toggle_btn("🛠  BUILD CUSTOM PLANES (F7 in-game)", Color(0.20, 0.85, 0.95), Vector2(408, 34))
 	_build_map_btn.pressed.connect(_open_custom_map_editor)
 	_custom_map_box.add_child(_build_map_btn)
 
 	# Section 3: Control Settings
-	_controls_btn = _make_gow_toggle_btn("⚙  CONTROL SETTINGS (Keys · Mouse · F9)", Color(1.0, 0.82, 0.22), Vector2(360, 34))
+	_controls_btn = _make_gow_toggle_btn("⚙  CONTROL SETTINGS (Keys · Mouse · F9)", Color(1.0, 0.82, 0.22), Vector2(408, 34))
 	_controls_btn.pressed.connect(_open_controls_menu)
 	nav_vbox.add_child(_controls_btn)
 
@@ -230,7 +246,8 @@ func _build_ui() -> void:
 	var diff_defs := [["EASY", Color(0.2, 0.7, 0.3)], ["MEDIUM", Color(0.8, 0.6, 0.1)], ["HARD", Color(0.85, 0.2, 0.15)]]
 	for i in diff_defs.size():
 		var def = diff_defs[i]
-		var btn := _make_gow_toggle_btn(def[0], def[1], Vector2(116, 34))
+		var btn := _make_gow_toggle_btn(def[0], def[1], Vector2(132, 34))
+		btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
 		diff_hbox.add_child(btn)
 		_diff_btns.append(btn)
 		var idx := i
@@ -251,7 +268,8 @@ func _build_ui() -> void:
 	var role_defs := [["🎲 Random", COLORS["txt"]], ["🔴 Red", COLORS["accent_red"]], ["🔵 Blue", COLORS["accent_blu"]]]
 	for i in role_defs.size():
 		var def = role_defs[i]
-		var btn := _make_gow_toggle_btn(def[0], def[1], Vector2(116, 34))
+		var btn := _make_gow_toggle_btn(def[0], def[1], Vector2(132, 34))
+		btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
 		role_hbox.add_child(btn)
 		_host_role_btns.append(btn)
 		var idx := i
@@ -325,7 +343,7 @@ func _build_ui() -> void:
 	copy_btn.pressed.connect(_on_copy_ip_pressed)
 	lan_row.add_child(copy_btn)
 
-	var local_host_btn := _make_gow_toggle_btn("▶ HOST LOCAL MATCH", Color(0.25, 0.9, 0.75), Vector2(360, 38))
+	var local_host_btn := _make_gow_toggle_btn("▶ HOST LOCAL MATCH", Color(0.25, 0.9, 0.75), Vector2(408, 36))
 	local_host_btn.pressed.connect(_on_local_host_pressed)
 	_local_host_container.add_child(local_host_btn)
 
@@ -337,10 +355,10 @@ func _build_ui() -> void:
 	_local_addr_edit = LineEdit.new()
 	_local_addr_edit.text = "127.0.0.1:7788"
 	_local_addr_edit.placeholder_text = "IP:PORT (e.g. 127.0.0.1:7788)"
-	_local_addr_edit.custom_minimum_size = Vector2(360, 36)
+	_local_addr_edit.custom_minimum_size = Vector2(408, 36)
 	_local_addr_edit.add_theme_font_size_override("font_size", 14)
 	_local_join_container.add_child(_local_addr_edit)
-	var local_join_btn := _make_gow_toggle_btn("▶ JOIN LOCAL IP", Color(0.95, 0.65, 0.2), Vector2(360, 38))
+	var local_join_btn := _make_gow_toggle_btn("▶ JOIN LOCAL IP", Color(0.95, 0.65, 0.2), Vector2(408, 36))
 	local_join_btn.pressed.connect(_on_local_join_pressed)
 	_local_join_container.add_child(local_join_btn)
 
@@ -348,7 +366,7 @@ func _build_ui() -> void:
 	_status_lbl = Label.new()
 	_status_lbl.text = ""
 	_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status_lbl.custom_minimum_size = Vector2(360, 0)
+	_status_lbl.custom_minimum_size = Vector2(408, 0)
 	_status_lbl.add_theme_font_size_override("font_size", 13)
 	_status_lbl.add_theme_color_override("font_color", COLORS["accent_net"])
 	nav_vbox.add_child(_status_lbl)
@@ -359,8 +377,10 @@ func _build_ui() -> void:
 	# 4. Bottom Right Status Info (God of War Ragnarok style)
 	var status_info := Label.new()
 	status_info.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	status_info.position = Vector2(-380, -45)
-	status_info.size = Vector2(360, 30)
+	status_info.offset_left = -380
+	status_info.offset_top = -36
+	status_info.offset_right = -24
+	status_info.offset_bottom = -12
 	status_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	status_info.text = "Dual-Dimension Engine v0.2.0 (100%)"
 	status_info.add_theme_font_size_override("font_size", 12)
@@ -395,7 +415,7 @@ func _add_gow_section_label(parent: Control, txt: String) -> void:
 func _make_gow_start_btn(txt: String) -> Button:
 	var btn := Button.new()
 	btn.text = txt
-	btn.custom_minimum_size = Vector2(360, 48)
+	btn.custom_minimum_size = Vector2(408, 46)
 	btn.add_theme_font_size_override("font_size", 18)
 	btn.add_theme_color_override("font_color", Color(0.04, 0.05, 0.1))
 
@@ -452,7 +472,7 @@ func _gow_btn_style(bg: Color, border: Color, selected: bool) -> StyleBoxFlat:
 
 func _add_gow_controls_legend(parent: Control) -> void:
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(360, 42)
+	panel.custom_minimum_size = Vector2(408, 0)
 	
 	var ps := StyleBoxFlat.new()
 	ps.bg_color = Color(0.04, 0.06, 0.12, 0.75)
@@ -464,26 +484,30 @@ func _add_gow_controls_legend(parent: Control) -> void:
 	panel.add_theme_stylebox_override("panel", ps)
 	parent.add_child(panel)
 
-	var grid := GridContainer.new()
-	grid.columns = 2
-	grid.add_theme_constant_override("h_separation", 16)
-	grid.add_theme_constant_override("v_separation", 2)
-	panel.add_child(grid)
+	var margin := MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 10)
+	margin.add_theme_constant_override("margin_top", 8)
+	margin.add_theme_constant_override("margin_right", 10)
+	margin.add_theme_constant_override("margin_bottom", 8)
+	panel.add_child(margin)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 3)
+	margin.add_child(vbox)
 
 	var bindings := [
-		"🔴 P1 — [WASD] move · [Space] lift/climb · [C] descend · [Shift] boost · [F] flight · [LMB]/[RMB] fire",
-		"🔴 P1 — [1-5] kit · [Q X E T] · [J] melee · [K] guard · [L] dodge · [V] flip · [U] loop · [Z] reverse · [B] dash · [Alt] drift",
-		"🔴 P1 — brackets [ ] = crouch / prone · [;] detonate",
-		"🔵 P2 — [KP 8/5/4/6] move · [.] punch · [/] jump · [KP Enter] run · [KP 2] crouch · [KP .] prone",
-		"🔵 P2 — [KP 7/9] shrink/giant · [KP 0] stomp · [KP / * -] guard/dodge/field · [KP 1] clone · [KP + then 1-9] hop · [F5] glue wall",
-		"[H] Help · [M] Mute · [F1] Camera · [F2] 2D Cam · [F7] Map Builder · [F8] Force Swap · [F9] Controls · [Ctrl+R] Restart",
+		"🔴 P1: [WASD] Move · [Space/C] Rise/Sink · [F] Fly · [LMB/RMB] Fire · [1-5/Q/X/E/T] Kit",
+		"🔵 P2: [KP 8/5/4/6] Move · [KP 7/9/0] Ant-Man · [KP / * -] Shield · [KP 1] Clone · [F5] Glue",
+		"⚙ [H] Help · [F1/F2] Cam · [F7] Map Builder · [F8] Swap · [F9] Controls · [Ctrl+R] Restart",
 	]
 	for txt in bindings:
 		var lbl := Label.new()
 		lbl.text = txt
-		lbl.add_theme_font_size_override("font_size", 10)
+		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.add_theme_font_size_override("font_size", 11)
 		lbl.add_theme_color_override("font_color", Color(0.75, 0.82, 0.95))
-		grid.add_child(lbl)
+		vbox.add_child(lbl)
 
 
 # ====================================================================

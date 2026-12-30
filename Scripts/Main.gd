@@ -164,6 +164,18 @@ func _apply_cli_network() -> void:
 		elif s.begins_with("--transport="):
 			cli_transport = s.trim_prefix("--transport=").to_lower()
 			explicit_transport = true
+		elif s.begins_with("--bots="):
+			var n := clampi(int(s.trim_prefix("--bots=")), 0, 31)
+			for b in range(1, n + 1):
+				GameManager.set_bot(b, true)
+		elif s.begins_with("--bot-pids="):
+			for tok in s.trim_prefix("--bot-pids=").split(","):
+				var bid := int(str(tok).strip_edges())
+				if bid > 0 and bid <= 32:
+					GameManager.set_bot(bid, true)
+	if OS.has_feature("dedicated_server") and server_cmd == "" and client_target == "" and room_code == "":
+		server_cmd = "--server"
+		_slog("[NETCLI] dedicated_server feature auto-host")
 	if client_target == "" and room_code != "" and server_cmd == "" and not explicit_transport:
 		cli_transport = "websocket"
 	if server_cmd != "":

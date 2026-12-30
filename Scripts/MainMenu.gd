@@ -30,12 +30,17 @@ var _diff_btns:        Array[Button] = []
 var _host_role_btns:   Array[Button] = []
 var _map_btns:         Array[Button] = []
 var _start_btn:        Button
+var _build_map_btn:    Button
+var _controls_btn:     Button
+var _map_editor:       CanvasLayer = null
+var _controls_menu:    CanvasLayer = null
 
 var _diff_container:   Control   # toggled for AI mode
 var _host_container:   Control   # toggled for Host mode
 var _join_container:   Control   # toggled for Join mode
 var _local_host_container: Control
 var _local_join_container: Control
+var _custom_map_box:   Control   # toggled when CUSTOM map selected
 
 var _code_edit:        LineEdit
 var _status_lbl:       Label
@@ -178,25 +183,40 @@ func _build_ui() -> void:
 
 	# Section 2: Map Arena Selection
 	_add_gow_section_label(nav_vbox, "MAP ARENA")
-	var map_hbox := HBoxContainer.new()
-	map_hbox.add_theme_constant_override("separation", 6)
-	nav_vbox.add_child(map_hbox)
+	var map_grid := GridContainer.new()
+	map_grid.columns = 2
+	map_grid.add_theme_constant_override("h_separation", 6)
+	map_grid.add_theme_constant_override("v_separation", 6)
+	nav_vbox.add_child(map_grid)
 
 	var map_defs := [
 		["CROSSFIRE", Color(0.25, 0.55, 0.90)],
 		["CITADEL", Color(0.80, 0.45, 0.18)],
 		["SWITCHBACK", Color(0.45, 0.78, 0.45)],
+		["CUSTOM", Color(0.20, 0.85, 0.95)],
 	]
 	for i in map_defs.size():
 		var def = map_defs[i]
-		var btn := _make_gow_toggle_btn(def[0], def[1], Vector2(116, 34))
-		map_hbox.add_child(btn)
+		var btn := _make_gow_toggle_btn(def[0], def[1], Vector2(177, 34))
+		map_grid.add_child(btn)
 		_map_btns.append(btn)
 		var idx := i
 		btn.pressed.connect(func():
 			_selected_map = idx
 			_update_selections()
 		)
+
+	_custom_map_box = VBoxContainer.new()
+	_custom_map_box.add_theme_constant_override("separation", 4)
+	nav_vbox.add_child(_custom_map_box)
+	_build_map_btn = _make_gow_toggle_btn("🛠  BUILD CUSTOM PLANES (F7 in-game)", Color(0.20, 0.85, 0.95), Vector2(360, 34))
+	_build_map_btn.pressed.connect(_open_custom_map_editor)
+	_custom_map_box.add_child(_build_map_btn)
+
+	# Section 3: Control Settings
+	_controls_btn = _make_gow_toggle_btn("⚙  CONTROL SETTINGS (Keys · Mouse · F9)", Color(1.0, 0.82, 0.22), Vector2(360, 34))
+	_controls_btn.pressed.connect(_open_controls_menu)
+	nav_vbox.add_child(_controls_btn)
 
 	# AI Difficulty container
 	_diff_container = VBoxContainer.new()
@@ -451,10 +471,12 @@ func _add_gow_controls_legend(parent: Control) -> void:
 	panel.add_child(grid)
 
 	var bindings := [
-		"🔴 Red: 3D: AEGIS Arsenal · 2D: [F] Grapple ([WASD]+[Space])",
-		"🔵 Blue: 3D: [K][5][L] Shield · 2D: AEGIS Kit [LMB][1-4][Q][X]",
-		"[C]: Camera Cycle | [P]: Force Swap",
-		"[Ctrl+R]: Restart Match",
+		"🔴 P1 — [WASD] move · [Space] lift/climb · [C] descend · [Shift] boost · [F] flight · [LMB]/[RMB] fire",
+		"🔴 P1 — [1-5] kit · [Q X E T] · [J] melee · [K] guard · [L] dodge · [V] flip · [U] loop · [Z] reverse · [B] dash · [Alt] drift",
+		"🔴 P1 — brackets [ ] = crouch / prone · [;] detonate",
+		"🔵 P2 — [KP 8/5/4/6] move · [.] punch · [/] jump · [KP Enter] run · [KP 2] crouch · [KP .] prone",
+		"🔵 P2 — [KP 7/9] shrink/giant · [KP 0] stomp · [KP / * -] guard/dodge/field · [KP 1] clone · [KP + then 1-9] hop · [F5] glue wall",
+		"[H] Help · [M] Mute · [F1] Camera · [F2] 2D Cam · [F7] Map Builder · [F8] Force Swap · [F9] Controls · [Ctrl+R] Restart",
 	]
 	for txt in bindings:
 		var lbl := Label.new()
@@ -510,7 +532,7 @@ func _update_selections() -> void:
 		btn.modulate = Color.WHITE if sel else Color(0.65, 0.68, 0.75)
 
 	# Highlight arena buttons
-	var map_colors := [Color(0.25, 0.55, 0.90), Color(0.80, 0.45, 0.18), Color(0.45, 0.78, 0.45)]
+	var map_colors := [Color(0.25, 0.55, 0.90), Color(0.80, 0.45, 0.18), Color(0.45, 0.78, 0.45), Color(0.20, 0.85, 0.95)]
 	for i in _map_btns.size():
 		var btn := _map_btns[i]
 		var sel := (i == _selected_map)
@@ -518,6 +540,12 @@ func _update_selections() -> void:
 		btn.add_theme_stylebox_override("normal", _gow_btn_style(
 			accent.darkened(0.5) if sel else COLORS["btn_bg"], accent, sel))
 		btn.modulate = Color.WHITE if sel else Color(0.65, 0.68, 0.75)
+
+	if _custom_map_box:
+		_custom_map_box.visible = (_selected_map == GameManager.MAP_CUSTOM)
+	if _build_map_btn and GameManager:
+		var cnt: int = GameManager.custom_planes.size()
+		_build_map_btn.text = "🛠  BUILD CUSTOM PLANES (%d saved · F7)" % cnt
 
 	# Highlight host role buttons
 	var role_colors := [COLORS["txt"], COLORS["accent_red"], COLORS["accent_blu"]]
@@ -528,6 +556,31 @@ func _update_selections() -> void:
 		btn.add_theme_stylebox_override("normal", _gow_btn_style(
 			accent.darkened(0.5) if sel else COLORS["btn_bg"], accent, sel))
 		btn.modulate = Color.WHITE if sel else Color(0.65, 0.68, 0.75)
+
+
+func _open_custom_map_editor() -> void:
+	if _map_editor and is_instance_valid(_map_editor):
+		return
+	var ed_script := preload("res://Scripts/CustomMapEditor.gd")
+	_map_editor = ed_script.new()
+	add_child(_map_editor)
+	_map_editor.connect("closed", func(saved: bool):
+		_map_editor = null
+		if saved:
+			_selected_map = GameManager.MAP_CUSTOM
+		_update_selections()
+	)
+
+
+func _open_controls_menu() -> void:
+	if _controls_menu and is_instance_valid(_controls_menu):
+		return
+	var cm_script := preload("res://Scripts/ControlsMenu.gd")
+	_controls_menu = cm_script.new()
+	add_child(_controls_menu)
+	_controls_menu.connect("closed", func():
+		_controls_menu = null
+	)
 
 
 func _on_start_pressed() -> void:

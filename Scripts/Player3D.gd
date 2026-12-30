@@ -86,6 +86,12 @@ var _glue_grenade: Node3D = null
 var _glue_hand_grenade: MeshInstance3D = null
 var _glue_throwing: bool = false
 var _glue_held: bool = false
+var _cross_arena_portal_used: bool = false
+var _portal_cd: float = 0.0
+var _portal_busy: bool = false
+var _o_prev: bool = false
+var _k1_prev: bool = false
+var _k2_prev: bool = false
 var _f6_prev: bool = false
 
 
@@ -140,6 +146,7 @@ func reset_state(spawn_pos: Vector3) -> void:
 
 # ── Body-Hopping (P2) ─────────────────────────────────────────────────────────
 var is_idle_clone: bool = false
+var in_mech: bool = false
 var clone_number:  int  = 0
 static var active_clones:  Array = []
 static var clone_counter:  int   = 0
@@ -438,7 +445,7 @@ func _gather_local_input() -> Dictionary:
 	var world_dir := Vector2(cr.x * raw_dir.x + cf.x * -raw_dir.y, cr.z * raw_dir.x + cf.z * -raw_dir.y)
 	if world_dir.length() > 1.0: world_dir = world_dir.normalized()
 
-	var is_prone := Input.is_physical_key_pressed(KEY_BRACKETRIGHT if slot == 1 else KEY_KP_PERIOD)
+	var is_prone := GameManager.is_bound_pressed("p1_prone") if slot == 1 else GameManager.is_bound_pressed("p2_prone")
 	var inp: Dictionary = {
 		"move": world_dir,
 		"run": _get_run_input(),
@@ -449,9 +456,9 @@ func _gather_local_input() -> Dictionary:
 		"fly": false,
 		"rise": 0.0,
 		"sink": 0.0,
-		"lmb": Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT),
-		"rmb": Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT),
-		"flame": Input.is_physical_key_pressed(KEY_3),
+		"lmb": GameManager.is_bound_pressed("p1_primary"),
+		"rmb": GameManager.is_bound_pressed("p1_beam"),
+		"flame": GameManager.is_bound_pressed("p1_jets"),
 		"press": "",
 		"melee": false,
 		"upper": false,
@@ -470,14 +477,14 @@ func _gather_local_input() -> Dictionary:
 	# AEGIS shield keys (3D, unarmed defender): P1 K/L/5, P2 KP_DIVIDE/MULTIPLY/SUBTRACT
 	if _shield and is_instance_valid(_shield) and not _is_dead and ai_controller == null \
 			and GameManager and not GameManager.is_armed(player_id) and not bool(_shield.get("manual_controls")):
-		var k_guard: int = KEY_K if slot == 1 else KEY_KP_DIVIDE
-		var k_dodge: int = KEY_L if slot == 1 else KEY_KP_MULTIPLY
-		var k_field: int = KEY_5 if slot == 1 else KEY_KP_SUBTRACT
+		var k_guard: int = GameManager.get_bound_key("p1_guard", KEY_K) if slot == 1 else GameManager.get_bound_key("p2_guard", KEY_KP_DIVIDE)
+		var k_dodge: int = GameManager.get_bound_key("p1_dodge", KEY_L) if slot == 1 else GameManager.get_bound_key("p2_dodge", KEY_KP_MULTIPLY)
+		var k_field: int = GameManager.get_bound_key("p1_field", KEY_5) if slot == 1 else GameManager.get_bound_key("p2_field", KEY_KP_SUBTRACT)
 		inp["guard"] = Input.is_physical_key_pressed(k_guard)
 		var l_down: bool = Input.is_physical_key_pressed(k_dodge)
 		if l_down and not _l_prev:
 			inp["dodge"] = true
-			inp["dodge_back"] = Input.is_physical_key_pressed(KEY_S if slot == 1 else KEY_KP_5)
+			inp["dodge_back"] = GameManager.is_bound_pressed("p1_down") if slot == 1 else GameManager.is_bound_pressed("p2_down")
 		_l_prev = l_down
 		var f_down: bool = Input.is_physical_key_pressed(k_field)
 		if f_down and not _f5_prev:
@@ -488,32 +495,32 @@ func _gather_local_input() -> Dictionary:
 	if player_id == 2 and not _is_dead and ai_controller == null and GameManager \
 			and GameManager.is_3d_mode and not GameManager.is_armed(2) \
 			and _ant and is_instance_valid(_ant) and not bool(_ant.get("manual_controls")):
-		var ra: bool = Input.is_physical_key_pressed(KEY_KP_7)
+		var ra: bool = GameManager.is_bound_pressed("p2_shrink")
 		if ra and not bool(_ant_prev.get("r", false)):
 			inp["ant"] = "shrink"
 		_ant_prev["r"] = ra
-		var ta: bool = Input.is_physical_key_pressed(KEY_KP_9)
+		var ta: bool = GameManager.is_bound_pressed("p2_giant")
 		if ta and not bool(_ant_prev.get("t", false)):
 			inp["ant"] = "giant"
 		_ant_prev["t"] = ta
-		var ga: bool = Input.is_physical_key_pressed(KEY_KP_0)
+		var ga: bool = GameManager.is_bound_pressed("p2_stomp")
 		if ga and not bool(_ant_prev.get("g", false)):
 			inp["ant"] = "stomp"
 		_ant_prev["g"] = ga
 
 	# Iron Man repulsor flight toggle + vertical thrust
 	if _is_iron_man and not _is_dead and not _has_won:
-		var r_down: bool = Input.is_physical_key_pressed(KEY_F)
+		var r_down: bool = GameManager.is_bound_pressed("p1_fly")
 		if r_down and not _r_prev:
 			inp["fly_toggle"] = true
 		_r_prev = r_down
-	if Input.is_physical_key_pressed(KEY_SPACE): inp["rise"] = 1.0
-	if Input.is_physical_key_pressed(KEY_C) or Input.is_physical_key_pressed(KEY_CTRL): inp["sink"] = 1.0
+	if GameManager.is_bound_pressed("p1_jump"): inp["rise"] = 1.0
+	if GameManager.is_bound_pressed("p1_descend") or Input.is_physical_key_pressed(KEY_CTRL): inp["sink"] = 1.0
 
 	# Body-Hop selector (P2): hold KP_ADD + press 1-9
 	if player_id == 2 and not is_idle_clone and not _is_dead \
 			and GameManager and not GameManager.is_armed(2):
-		if Input.is_physical_key_pressed(KEY_KP_ADD):
+		if GameManager.is_bound_pressed("p2_hop_mod"):
 			if _selector_ui and not _selector_ui.visible:
 				_selector_ui.visible = true
 				Engine.time_scale = 0.1
@@ -529,19 +536,19 @@ func _gather_local_input() -> Dictionary:
 	# Iron Man AEGIS attack kit (armed in 3D)
 	if is_hunter and GameManager and GameManager.is_armed(player_id) and not _has_won \
 			and GameManager.is_3d_mode and not _is_dead and not is_prone and _weapon and is_instance_valid(_weapon):
-		var hop_mod: bool = Input.is_physical_key_pressed(KEY_KP_ADD)
-		for pair in [[KEY_1, "chest"], [KEY_2, "salvo"], [KEY_4, "sweep"],
-				[KEY_Q, "shock"], [KEY_X, "fracture"], [KEY_E, "slam"], [KEY_T, "bomb"]]:
-			var kc: int = int(pair[0])
-			var down: bool = Input.is_physical_key_pressed(kc) and not hop_mod
-			if down and not bool(_atk_prev.get(kc, false)):
+		var hop_mod: bool = GameManager.is_bound_pressed("p2_hop_mod")
+		for pair in [["p1_core", "chest"], ["p1_salvo", "salvo"], ["p1_sweep", "sweep"],
+				["p1_shock", "shock"], ["p1_fracture", "fracture"], ["p1_slam", "slam"], ["p1_bomb", "bomb"]]:
+			var cid: String = String(pair[0])
+			var down: bool = GameManager.is_bound_pressed(cid) and not hop_mod
+			if down and not bool(_atk_prev.get(cid, false)):
 				inp["press"] = String(pair[1])
-			_atk_prev[kc] = down
+			_atk_prev[cid] = down
 
 	# Melee (J for P1 layout; fire action / KP 3 for P2 layout)
 	var m_down: bool = false
 	if slot == 1:
-		m_down = Input.is_physical_key_pressed(KEY_J)
+		m_down = GameManager.is_bound_pressed("p1_melee")
 	else:
 		m_down = Input.is_action_just_pressed(_act_fire) or Input.is_physical_key_pressed(KEY_KP_3)
 	if m_down:
@@ -553,6 +560,9 @@ func _gather_local_input() -> Dictionary:
 
 
 func _physics_process_prof(delta: float) -> void:
+	if in_mech or (has_meta("in_vehicle") and bool(get_meta("in_vehicle"))):
+		velocity = Vector3.ZERO
+		return
 	_refresh_is_local()
 	if NetworkManager.is_online and not is_multiplayer_authority():
 		_apply_snapshot_transform(delta)
@@ -603,6 +613,7 @@ func _physics_process_prof(delta: float) -> void:
 	if _implant_cd > 0.0: _implant_cd -= delta
 	if glue_t > 0.0: glue_t = maxf(glue_t - delta, 0.0)
 	if _glue_cd > 0.0: _glue_cd -= delta
+	if _portal_cd > 0.0: _portal_cd = maxf(_portal_cd - delta, 0.0)
 
 	var on_floor := is_on_floor()
 	var ai_oneshot: bool = false
@@ -975,10 +986,10 @@ func _net_sync(pos: Vector3, vel: Vector3, vis_yaw: float) -> void:
 # AEGIS AIR MANEUVERS (P1 / Iron Man) — ported from AEGIS aero.js + stunts.js
 # ====================================================================
 func _aero_update(delta: float, dest: Vector3, on_floor: bool) -> void:
-	var v_key: bool = Input.is_physical_key_pressed(KEY_V)
-	var u_key: bool = Input.is_physical_key_pressed(KEY_U)
-	var z_key: bool = Input.is_physical_key_pressed(KEY_Z)
-	var b_key: bool = Input.is_physical_key_pressed(KEY_B)
+	var v_key: bool = GameManager.is_bound_pressed("p1_flip")
+	var u_key: bool = GameManager.is_bound_pressed("p1_loop")
+	var z_key: bool = GameManager.is_bound_pressed("p1_reverse")
+	var b_key: bool = GameManager.is_bound_pressed("p1_dash")
 	var v_tap: bool = v_key and not _mv_v_prev
 	var u_tap: bool = u_key and not _mv_u_prev
 	var z_tap: bool = z_key and not _mv_z_prev
@@ -1094,7 +1105,7 @@ func _aero_update(delta: float, dest: Vector3, on_floor: bool) -> void:
 			_mv_a = 0.0
 	# ── drift (hold Alt in flight): air brake / slidey banked turn ────
 	var want_drift: bool = _flying and _mv_mode == "" and _mv_delay <= 0.0 \
-		and Input.is_physical_key_pressed(KEY_ALT) and speed_xz > 4.0
+		and GameManager.is_bound_pressed("p1_drift") and speed_xz > 4.0
 	_mv_drift += ((1.0 if want_drift else 0.0) - _mv_drift) * (1.0 - exp(-delta * 11.0))
 	if _mv_drift > 0.09 and _mv_mode == "" and not _boosting:
 		var k_d: float = exp(-delta * 0.61)
@@ -1106,14 +1117,14 @@ func _get_run_input() -> bool:
 	var slot := _key_slot()
 	if InputMap.has_action("p%d_run" % slot):
 		return Input.is_action_pressed("p%d_run" % slot)
-	return Input.is_physical_key_pressed(KEY_SHIFT) if slot == 1 else Input.is_physical_key_pressed(KEY_KP_ENTER)
+	return GameManager.is_bound_pressed("p1_run") if slot == 1 else GameManager.is_bound_pressed("p2_run")
 
 func _get_crouch_input() -> bool:
 	var slot := _key_slot()
 	if InputMap.has_action("p%d_crouch" % slot):
 		return Input.is_action_pressed("p%d_crouch" % slot)
 	# Physical polls: KP 2 sends KEY_DOWN (not KEY_KP_2) while NumLock is off.
-	return Input.is_physical_key_pressed(KEY_BRACKETLEFT) if slot == 1 else Input.is_physical_key_pressed(KEY_KP_2)
+	return GameManager.is_bound_pressed("p1_crouch") if slot == 1 else GameManager.is_bound_pressed("p2_crouch")
 
 
 # ====================================================================
@@ -1174,10 +1185,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	# time Iron Man pulled the trigger. Online remote play keeps the mouse.
 	var plant_pressed: bool = false
 	if event is InputEventKey and event.pressed and not event.echo:
-		var kc: int = int((event as InputEventKey).physical_keycode)
-		if kc == 0:
-			kc = int((event as InputEventKey).keycode)
-		plant_pressed = (kc == KEY_KP_1)
+		plant_pressed = GameManager.matches_bound_event("p2_clone", event)
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 		plant_pressed = NetworkManager != null and NetworkManager.is_online
 	if not plant_pressed:
@@ -1391,13 +1399,14 @@ func _exit_tree() -> void:
 ## sets facing), release to throw a quick grenade that expands at the locked spot.
 ## F6 toggles Smart Throw (one tap = instant deploy in front, no preview).
 func _update_glue_input() -> void:
-	var f6: bool = Input.is_physical_key_pressed(KEY_F6)
+	_update_glue_portal()
+	var f6: bool = GameManager.is_bound_pressed("p2_smart")
 	if f6 and not _f6_prev:
 		glue_smart_throw = not glue_smart_throw
 		_cancel_glue_preview()
 		print("[GLUE] smart_throw=%s" % str(glue_smart_throw))
 	_f6_prev = f6
-	var wa: bool = Input.is_physical_key_pressed(KEY_F5)
+	var wa: bool = GameManager.is_bound_pressed("p2_glue")
 	if glue_smart_throw:
 		_cancel_glue_preview()
 		if wa and not _glue_held and not _glue_throwing:
@@ -1412,8 +1421,8 @@ func _update_glue_input() -> void:
 		_glue_held = false
 		return
 	# Cancel without spending if another Blue ability is pressed while aiming.
-	if Input.is_physical_key_pressed(KEY_KP_1) or Input.is_physical_key_pressed(KEY_KP_0) \
-			or Input.is_physical_key_pressed(KEY_KP_7) or Input.is_physical_key_pressed(KEY_KP_9) \
+	if GameManager.is_bound_pressed("p2_clone") or GameManager.is_bound_pressed("p2_stomp") \
+			or GameManager.is_bound_pressed("p2_shrink") or GameManager.is_bound_pressed("p2_giant") \
 			or f6 or _glue_cd > 0.0:
 		_cancel_glue_preview()
 		_glue_held = true
@@ -1441,6 +1450,114 @@ func _cancel_glue_preview() -> void:
 		_glue_preview.visible = false
 	if _glue_hand_grenade != null and is_instance_valid(_glue_hand_grenade):
 		_glue_hand_grenade.visible = false
+
+
+func _update_glue_portal() -> void:
+	if player_id != 2 or is_idle_clone or _is_dead or _has_won or _portal_busy:
+		return
+	var nearest: Node3D = null
+	var best_d := 4.5
+	for w in get_tree().get_nodes_in_group("glue_walls"):
+		if w is Node3D and is_instance_valid(w) and int(w.get("owner_id")) == player_id and not bool(w.get("_ending")):
+			var d := global_position.distance_to(w.global_position)
+			if d < best_d:
+				best_d = d
+				nearest = w
+			elif bool(w.get("portal_open")):
+				w.call("set_portal_open", false, _cross_arena_portal_used)
+			elif w.has_method("set_portal_hint"):
+				w.call("set_portal_hint", false)
+
+	var p_down := Input.is_physical_key_pressed(KEY_P)
+	var p_just := p_down and not _o_prev
+	_o_prev = p_down
+
+	var k1_down := Input.is_physical_key_pressed(KEY_1)
+	var k1_just := k1_down and not _k1_prev
+	_k1_prev = k1_down
+
+	var k2_down := Input.is_physical_key_pressed(KEY_2)
+	var k2_just := k2_down and not _k2_prev
+	_k2_prev = k2_down
+
+	if nearest == null:
+		return
+
+	var is_open := bool(nearest.get("portal_open"))
+	var mode := int(nearest.get("portal_target"))
+	if p_just:
+		if not is_open:
+			mode = 0 if _cross_arena_portal_used else 1
+			nearest.call("set_portal_open", true, _cross_arena_portal_used, mode)
+		elif mode == 1:
+			nearest.call("set_portal_open", true, _cross_arena_portal_used, 0)
+		else:
+			nearest.call("set_portal_open", false, _cross_arena_portal_used)
+		return
+	elif not is_open and nearest.has_method("set_portal_hint"):
+		nearest.call("set_portal_hint", true)
+
+	if not is_open:
+		return
+
+	if k1_just:
+		nearest.call("set_portal_open", true, _cross_arena_portal_used, 0)
+	elif k2_just and not _cross_arena_portal_used:
+		nearest.call("set_portal_open", true, _cross_arena_portal_used, 1)
+
+	# Walk-in auto-enter (no extra click required once portal is open)
+	if best_d <= 1.35 and _portal_cd <= 0.0:
+		_do_stealth_portal_transition(nearest, int(nearest.get("portal_target")))
+
+
+func _do_stealth_portal_transition(wall: Node3D, target_mode: int) -> void:
+	_portal_busy = true
+	_portal_cd = 1.8
+	var rig := _rig()
+	if rig != null:
+		var tw_in := create_tween()
+		tw_in.tween_property(rig, "scale", Vector3(0.12, 1.35, 0.12), 0.18).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+		await tw_in.finished
+
+	if _is_dead or _has_won:
+		_portal_busy = false
+		return
+
+	var cur_sky := global_position.z < -22.0
+	var dest_sky := cur_sky
+	if target_mode == 1 and not _cross_arena_portal_used:
+		_cross_arena_portal_used = true
+		dest_sky = not cur_sky
+
+	var dest := _pick_safe_portal_spot(dest_sky)
+	if is_instance_valid(wall):
+		wall.call("set_portal_open", false, _cross_arena_portal_used)
+
+	# Soft landing above the random spot with gentle descent & smooth scale-in (no exit portal)
+	global_position = dest + Vector3(0.0, 2.2, 0.0)
+	velocity = Vector3(0.0, -2.5, 0.0)
+	if rig != null:
+		rig.scale = _size_vec() * 0.08
+		var tw_out := create_tween()
+		tw_out.tween_property(rig, "scale", _size_vec(), 0.45).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+		await tw_out.finished
+	_portal_busy = false
+
+
+func _pick_safe_portal_spot(in_sky: bool) -> Vector3:
+	var space := get_world_3d().direct_space_state
+	var fallback := Vector3(0.0, 4.9, -68.0) if in_sky else Vector3(8.0, 0.9, -8.0)
+	for _i in 24:
+		var rx := randf_range(-21.0, 21.0) if in_sky else randf_range(-10.0, 10.0)
+		var rz := randf_range(-77.0, -35.0) if in_sky else randf_range(-10.0, 10.0)
+		var top_y := 18.0 if in_sky else 12.0
+		var floor_y := 4.0 if in_sky else 0.0
+		var q := PhysicsRayQueryParameters3D.create(Vector3(rx, top_y, rz), Vector3(rx, floor_y - 1.0, rz))
+		q.collision_mask = 1
+		var hit := space.intersect_ray(q)
+		if hit and absf(hit.position.y - floor_y) < 0.6:
+			return Vector3(rx, hit.position.y + 0.15, rz)
+	return fallback
 
 
 func _glue_cam_basis() -> Dictionary:

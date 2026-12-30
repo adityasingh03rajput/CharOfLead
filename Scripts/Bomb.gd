@@ -103,7 +103,7 @@ func _process(delta: float) -> void:
 	if not is_stuck:
 		return
 
-	if Input.is_physical_key_pressed(KEY_SEMICOLON):
+	if GameManager and GameManager.is_bound_pressed("p1_detonate"):
 		if NetworkManager and NetworkManager.is_online:
 			var local_pid := NetworkManager.local_pid()
 			if is_3d and (local_pid % 2) == 1:

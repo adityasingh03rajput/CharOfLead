@@ -6,6 +6,12 @@ const _GlueWallScript = preload("res://Scripts/GlueWall.gd")
 
 var env_3d: Node3D
 var env_2d: Node2D
+var _inner_walls_3d: Node3D
+var _inner_walls_2d: Node2D
+var _map_editor: CanvasLayer = null
+var _controls_menu: CanvasLayer = null
+var _prev_mouse_mode: int = Input.MOUSE_MODE_VISIBLE
+var _prev_timer_paused: bool = false
 var hud: CanvasLayer
 
 # Player references for position resets
@@ -1884,6 +1890,8 @@ func _start_game() -> void:
 	GameManager.mode_changed.connect(_on_mode_changed)
 	_on_mode_changed(GameManager.is_3d_mode)
 	GameManager.match_restarted.connect(_on_match_restarted)
+	if not GameManager.custom_map_changed.is_connected(_on_custom_map_changed):
+		GameManager.custom_map_changed.connect(_on_custom_map_changed)
 	if not GameManager.bomb_spawned.is_connected(_spawn_bomb_networked):
 		GameManager.bomb_spawned.connect(_spawn_bomb_networked)
 	if GameManager.ai_mode or GameManager.bot_pids.size() > 0:
@@ -1992,6 +2000,7 @@ func _on_peer_disconnected_client() -> void:
 ## Authority replicates compact binary delta snapshots at 15 Hz (gloo walls are
 ## event-based; full Dictionary snapshots are sent once on client join only).
 func _process(delta: float) -> void:
+	_tick_safe_zones(delta)
 	if not (NetworkManager and NetworkManager.is_online and NetworkManager.is_server_authority() \
 			and NetworkManager.is_game_started):
 		return
@@ -2774,7 +2783,9 @@ func _player_color(pid: int, extra_idx: int) -> Color:
 
 
 func _on_mode_changed(is_3d_mode: bool) -> void:
-	# Map player positions between dimensions (Scale: 32 units = 1 meter)
+	# Map player positions between dimensions (Scale: 32 units = 1 meter).
+	# Players near/in the Sky Arena (z < -22 m / y < -704 px) map to the Sky 2D Arena;
+	# players in the Inner Arena map to the Inner 2D Arena.
 	var roster_pids: Array = []
 	for e in NetworkManager.get_roster():
 		var rpid := int(e.get("pid", 0))
@@ -2786,11 +2797,18 @@ func _on_mode_changed(is_3d_mode: bool) -> void:
 		var n2 = _node_for_pid_2d(pid)
 		if is_3d_mode:
 			if n2 and n3:
-				n3.global_position = Vector3(
-					clampf(n2.global_position.x / 32.0, -11.5, 11.5),
-					0.9,
-					clampf(n2.global_position.y / 32.0, -11.5, 11.5)
-				)
+				if n2.global_position.y < -704.0:
+					n3.global_position = Vector3(
+						clampf(n2.global_position.x / 32.0, -23.5, 23.5),
+						4.9,
+						clampf(n2.global_position.y / 32.0, -79.5, -32.5)
+					)
+				else:
+					n3.global_position = Vector3(
+						clampf(n2.global_position.x / 32.0, -11.5, 11.5),
+						0.9,
+						clampf(n2.global_position.y / 32.0, -11.5, 11.5)
+					)
 				# Carry 2D grapple momentum into 3D so a fast zip flings you into the arena.
 				var v2: Vector2 = n2.velocity
 				n3.velocity = Vector3(
@@ -2800,10 +2818,16 @@ func _on_mode_changed(is_3d_mode: bool) -> void:
 				)
 		else:
 			if n3 and n2:
-				n2.global_position = Vector2(
-					clampf(n3.global_position.x * 32.0, -368.0, 368.0),
-					clampf(n3.global_position.z * 32.0, -368.0, 368.0)
-				)
+				if n3.global_position.z < -22.0:
+					n2.global_position = Vector2(
+						clampf(n3.global_position.x * 32.0, -752.0, 752.0),
+						clampf(n3.global_position.z * 32.0, -2544.0, -1040.0)
+					)
+				else:
+					n2.global_position = Vector2(
+						clampf(n3.global_position.x * 32.0, -368.0, 368.0),
+						clampf(n3.global_position.z * 32.0, -368.0, 368.0)
+					)
 				n2.velocity = Vector2.ZERO
 
 	# Toggle environments
@@ -2814,6 +2838,25 @@ func _on_mode_changed(is_3d_mode: bool) -> void:
 	if env_2d:
 		env_2d.visible = not is_3d_mode
 		env_2d.process_mode = Node.PROCESS_MODE_INHERIT if not is_3d_mode else Node.PROCESS_MODE_DISABLED
+
+	# Keep 2D camera locked onto the exact same character (and arena) as 3D camera
+	if not is_3d_mode and env_2d:
+		var cam2d := env_2d.get_node_or_null("Camera2D") as Camera2D
+		var cam3d := env_3d.get_node_or_null("Camera3D") if env_3d else null
+		if cam2d:
+			var target_2d: Node2D = null
+			var t3d = cam3d.get("target") if cam3d else null
+			if t3d == p1_3d:
+				target_2d = p1_2d
+			elif t3d == p2_3d:
+				target_2d = p2_2d
+			elif t3d != null and t3d.get("player_id") != null:
+				target_2d = _node_for_pid_2d(int(t3d.get("player_id"))) as Node2D
+			if target_2d == null:
+				target_2d = _human_2d()
+			if target_2d:
+				cam2d.set("target", target_2d)
+				cam2d.global_position = Vector2(0.0, -1792.0) if target_2d.global_position.y < -704.0 else Vector2.ZERO
 
 	if is_3d_mode:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -2880,10 +2923,10 @@ func _build_3d_environment() -> void:
 	if "--lowfx" in __fx_args:
 		get_viewport().scaling_3d_scale = 0.75
 
-	# Fog
+	# Fog (light enough so the distant Sky Arena remains clearly visible)
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.04, 0.07, 0.14)
-	env.fog_density = 0.012
+	env.fog_density = 0.004
 
 	we.environment = env
 	env_3d.add_child(we)
@@ -2898,7 +2941,7 @@ func _build_3d_environment() -> void:
 	# Cheap shadows: one orthogonal split sized to the 24 m arena instead of the
 	# default 4-split PSSM over 100 m, and a 2048 atlas instead of 4096.
 	light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-	light.directional_shadow_max_distance = 46.0
+	light.directional_shadow_max_distance = 120.0
 	light.rotation_degrees = Vector3(-52, 38, 0)
 	env_3d.add_child(light)
 	RenderingServer.directional_shadow_atlas_set_size(1024, true)
@@ -2960,26 +3003,19 @@ func _build_3d_environment() -> void:
 	_add_3d_box_mat(env_3d, Vector3(-12.5, 5.02, 0), Vector3(1.02, 0.06, 25), trim_red)
 	_add_3d_box_mat(env_3d, Vector3(12.5, 5.02, 0),  Vector3(1.02, 0.06, 25), trim_blue)
 
-	# === INNER MAZE WALLS ===
-	var inner_mat := _mat_metallic(Color(0.10, 0.12, 0.18), 0.35, 0.5)
-	_add_3d_box_mat(env_3d, Vector3(-4, 2, -4), Vector3(8, 4, 1), inner_mat)   # A
-	_add_3d_box_mat(env_3d, Vector3(0, 2, 0),   Vector3(1, 4, 9), inner_mat)   # B
-	_add_3d_box_mat(env_3d, Vector3(4, 2, 4),   Vector3(8, 4, 1), inner_mat)   # C
+	# === INNER MAZE WALLS (dynamic: Z-shape for presets, user planes for CUSTOM) ===
+	_inner_walls_3d = Node3D.new()
+	_inner_walls_3d.name = "InnerWalls3D"
+	env_3d.add_child(_inner_walls_3d)
+	_rebuild_inner_walls_3d()
 
-	# Inner wall top edge glow
-	var edge_mat := _mat_emissive(Color(0.2, 0.7, 1.0), 1.2)
-	_add_3d_box_mat(env_3d, Vector3(-4, 4.02, -4), Vector3(8, 0.06, 1.04), edge_mat)
-	_add_3d_box_mat(env_3d, Vector3(0, 4.02, 0),   Vector3(1.04, 0.06, 9), edge_mat)
-	_add_3d_box_mat(env_3d, Vector3(4, 4.02, 4),   Vector3(8, 0.06, 1.04), edge_mat)
+	# === SPAWN PADS / SAFE ZONES (Stylized multi-ring glowing platforms) ===
+	_safe_zones.clear()
+	_build_stylized_spawn_pad(env_3d, Vector3(-8, 0, 8), Color(1.0, 0.15, 0.1), 1)
+	_build_stylized_spawn_pad(env_3d, Vector3(8, 0, -8), Color(0.15, 0.45, 1.0), 2)
 
-	# Corridor Point Lights for rich dynamic lighting in maze
-	_add_point_light_3d(env_3d, Vector3(-4, 2.5, -4), Color(1.0, 0.3, 0.2), 1.8, 6.0)
-	_add_point_light_3d(env_3d, Vector3(0, 2.5, 0), Color(0.2, 0.6, 1.0), 1.8, 7.0)
-	_add_point_light_3d(env_3d, Vector3(4, 2.5, 4), Color(0.3, 1.0, 0.5), 1.8, 6.0)
-
-	# === SPAWN PADS (Stylized multi-ring glowing platforms) ===
-	_build_stylized_spawn_pad(env_3d, Vector3(-8, 0, 8), Color(1.0, 0.15, 0.1))
-	_build_stylized_spawn_pad(env_3d, Vector3(8, 0, -8), Color(0.15, 0.45, 1.0))
+	# === SECOND ARENA (Distant 48x48 m Sky Fortress — flight-only access) ===
+	_build_sky_arena(env_3d)
 
 	# === PLAYERS (spawn from NetworkManager.get_roster()) ===
 	_spawned_3d.clear()
@@ -3018,9 +3054,101 @@ func _build_3d_environment() -> void:
 	if cam.has_method("reset_view"):
 		cam.call("reset_view")
 
-	# Parked COL vehicle prop in the south-east corner (skip with --noveh)
+
+## Builds a larger, more complex 48x48 m Sky Arena separated by a ~20 m void gap
+## from the inner 24x24 m arena. Reachable only by flying, and elevated (+4 m)
+## with neon trims + corner beacons so it is clearly visible from the inner arena.
+func _build_sky_arena(parent: Node3D) -> void:
+	var c := Vector3(0.0, 4.0, -56.0)
+	var half := 24.0
+	var size := 48.0
+
+	# Floor
+	var floor_mat := _mat_metallic(Color(0.07, 0.08, 0.12), 0.7, 0.25)
+	_add_3d_box_mat(parent, c + Vector3(0, -0.5, 0), Vector3(size, 1.0, size), floor_mat)
+
+	# Glowing cyan floor grid (every 4 m)
+	var grid_mat := _mat_emissive(Color(0.12, 0.55, 0.95), 0.85)
+	for i in range(-24, 25, 4):
+		_add_3d_box_mat(parent, c + Vector3(float(i), 0.005, 0), Vector3(0.06, 0.01, size), grid_mat)
+		_add_3d_box_mat(parent, c + Vector3(0, 0.005, float(i)), Vector3(size, 0.01, 0.06), grid_mat)
+
+	# Outer border walls (6 m high)
+	var wall_mat := _mat_metallic(Color(0.11, 0.13, 0.20), 0.4, 0.45)
+	_add_3d_box_mat(parent, c + Vector3(0, 3.0, -half - 0.5), Vector3(size + 1.0, 6.0, 1.0), wall_mat)
+	_add_3d_box_mat(parent, c + Vector3(0, 3.0,  half + 0.5), Vector3(size + 1.0, 6.0, 1.0), wall_mat)
+	_add_3d_box_mat(parent, c + Vector3(-half - 0.5, 3.0, 0), Vector3(1.0, 6.0, size + 1.0), wall_mat)
+	_add_3d_box_mat(parent, c + Vector3( half + 0.5, 3.0, 0), Vector3(1.0, 6.0, size + 1.0), wall_mat)
+
+	# Red & Blue neon base trims + top caps (matching inner arena)
+	var trim_red := _mat_emissive(Color(1.0, 0.2, 0.1), 1.8)
+	var trim_blue := _mat_emissive(Color(0.15, 0.45, 1.0), 1.8)
+	_add_3d_box_mat(parent, c + Vector3(0, 0.05, -half), Vector3(size, 0.1, 0.12), trim_red)
+	_add_3d_box_mat(parent, c + Vector3(0, 0.05,  half), Vector3(size, 0.1, 0.12), trim_blue)
+	_add_3d_box_mat(parent, c + Vector3(-half, 0.05, 0), Vector3(0.12, 0.1, size), trim_red)
+	_add_3d_box_mat(parent, c + Vector3( half, 0.05, 0), Vector3(0.12, 0.1, size), trim_blue)
+
+	_add_3d_box_mat(parent, c + Vector3(0, 6.03, -half - 0.5), Vector3(size + 1.0, 0.08, 1.04), trim_red)
+	_add_3d_box_mat(parent, c + Vector3(0, 6.03,  half + 0.5), Vector3(size + 1.0, 0.08, 1.04), trim_blue)
+	_add_3d_box_mat(parent, c + Vector3(-half - 0.5, 6.03, 0), Vector3(1.04, 0.08, size + 1.0), trim_red)
+	_add_3d_box_mat(parent, c + Vector3( half + 0.5, 6.03, 0), Vector3(1.04, 0.08, size + 1.0), trim_blue)
+
+	# 4 Corner Beacon Towers (make the arena clearly visible from the inner arena)
+	var edge_cyan := _mat_emissive(Color(0.2, 0.85, 1.0), 1.6)
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			var tower_pos := c + Vector3(sx * (half - 0.5), 5.5, sz * (half - 0.5))
+			_add_3d_box_mat(parent, tower_pos, Vector3(2.0, 11.0, 2.0), wall_mat)
+			_add_3d_box_mat(parent, tower_pos + Vector3(0, 5.6, 0), Vector3(2.2, 0.3, 2.2), edge_cyan)
+
+	# Central Elevated Citadel Platform (y = +3.0 above sky floor) + West/East Ramps
+	var plat_mat := _mat_metallic(Color(0.10, 0.13, 0.20), 0.45, 0.4)
+	_add_3d_box_mat(parent, c + Vector3(0, 2.8, 0), Vector3(12.0, 0.5, 12.0), plat_mat)
+	_add_3d_box_mat(parent, c + Vector3(0, 3.08, -6.0), Vector3(12.0, 0.08, 0.12), edge_cyan)
+	_add_3d_box_mat(parent, c + Vector3(0, 3.08,  6.0), Vector3(12.0, 0.08, 0.12), edge_cyan)
+	_add_3d_box_mat(parent, c + Vector3(-6.0, 3.08, 0), Vector3(0.12, 0.08, 12.0), edge_cyan)
+	_add_3d_box_mat(parent, c + Vector3( 6.0, 3.08, 0), Vector3(0.12, 0.08, 12.0), edge_cyan)
+
+	for dir_x in [-1.0, 1.0]:
+		var ramp := StaticBody3D.new()
+		ramp.position = c + Vector3(dir_x * 10.5, 1.4, 0.0)
+		ramp.rotation_degrees = Vector3(0.0, 0.0, -dir_x * 17.0)
+		parent.add_child(ramp)
+		var rshape := BoxShape3D.new()
+		rshape.size = Vector3(10.0, 0.4, 4.0)
+		var rcol := CollisionShape3D.new()
+		rcol.shape = rshape
+		ramp.add_child(rcol)
+		var rmesh := BoxMesh.new()
+		rmesh.size = rshape.size
+		rmesh.material = plat_mat
+		var rinst := MeshInstance3D.new()
+		rinst.mesh = rmesh
+		ramp.add_child(rinst)
+
+	# 4 Quadrant L-Shaped Tactical Maze Walls + 4 Support Pillars
+	var inner_mat := _mat_metallic(Color(0.09, 0.11, 0.17), 0.35, 0.5)
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			_add_3d_box_mat(parent, c + Vector3(sx * 14.0, 2.0, sz * 15.0), Vector3(8.0, 4.0, 1.0), inner_mat)
+			_add_3d_box_mat(parent, c + Vector3(sx * 14.0, 4.03, sz * 15.0), Vector3(8.0, 0.06, 1.04), edge_cyan)
+			_add_3d_box_mat(parent, c + Vector3(sx * 17.5, 2.0, sz * 11.5), Vector3(1.0, 4.0, 8.0), inner_mat)
+			_add_3d_box_mat(parent, c + Vector3(sx * 17.5, 4.03, sz * 11.5), Vector3(1.04, 0.06, 8.0), edge_cyan)
+			_add_3d_box_mat(parent, c + Vector3(sx * 8.5, 2.5, sz * 8.5), Vector3(1.6, 5.0, 1.6), inner_mat)
+			_add_3d_box_mat(parent, c + Vector3(sx * 8.5, 5.03, sz * 8.5), Vector3(1.68, 0.08, 1.68), edge_cyan)
+
+	# Dynamic lights so the Sky Arena glows vividly from the inner arena
+	_add_point_light_3d(parent, c + Vector3(0, 6.0, 0), Color(0.25, 0.75, 1.0), 2.4, 20.0)
+	_add_point_light_3d(parent, c + Vector3(-16, 4.0, 16), Color(1.0, 0.3, 0.2), 2.0, 14.0)
+	_add_point_light_3d(parent, c + Vector3(16, 4.0, -16), Color(0.2, 0.5, 1.0), 2.0, 14.0)
+
+	# Sky Arena Safe Zones (Red SW, Blue NE)
+	_build_stylized_spawn_pad(parent, c + Vector3(-18.0, 0.0, 18.0), Color(1.0, 0.15, 0.1), 1)
+	_build_stylized_spawn_pad(parent, c + Vector3( 18.0, 0.0,-18.0), Color(0.15, 0.45, 1.0), 2)
+
+	# Drivable Green Crane Truck in the Sky Arena (moved from first arena; skip with --noveh)
 	if not ("--noveh" in OS.get_cmdline_user_args()):
-		_spawn_col_vehicle(env_3d)
+		_spawn_col_vehicle(parent, c + Vector3(0.0, 0.0, -14.0))
 
 
 
@@ -3095,10 +3223,55 @@ func _add_point_light_3d(parent: Node3D, pos: Vector3, col: Color, energy: float
 	parent.add_child(pl)
 
 
-func _build_stylized_spawn_pad(parent: Node3D, pos: Vector3, team_col: Color) -> void:
+var _safe_zones: Array[Dictionary] = []
+var _safe_zone_t: float = 0.0
+
+
+func _tick_safe_zones(delta: float) -> void:
+	if _safe_zones.is_empty() or not GameManager or not GameManager.is_3d_mode:
+		return
+	var do_dmg := false
+	_safe_zone_t += delta
+	if _safe_zone_t >= 0.5:
+		_safe_zone_t = 0.0
+		do_dmg = true
+	var can_apply := not NetworkManager.is_online or NetworkManager.is_host
+	for pair in [[1, p1_3d], [2, p2_3d]]:
+		var pid: int = pair[0]
+		var body: CharacterBody3D = pair[1]
+		if body == null or not is_instance_valid(body) or bool(body.get("_is_dead")):
+			continue
+		var in_own := false
+		var in_enemy := false
+		var ep: Vector3 = Vector3.ZERO
+		var bp := body.global_position
+		for z in _safe_zones:
+			var zp: Vector3 = z["pos"]
+			var h: float = float(z["half"])
+			if absf(bp.x - zp.x) <= h and absf(bp.z - zp.z) <= h and bp.y >= zp.y - 0.5 and bp.y <= zp.y + 3.2:
+				if int(z["owner_id"]) == pid:
+					in_own = true
+				else:
+					in_enemy = true
+					ep = zp
+		body.set_meta("in_own_safe_zone", in_own)
+		if do_dmg and can_apply and in_enemy:
+			GameManager.apply_damage(pid, 6.0, ep, "zone")
+
+
+func _build_stylized_spawn_pad(parent: Node3D, pos: Vector3, team_col: Color, owner_id: int = 0) -> void:
 	var pad_node := Node3D.new()
 	pad_node.position = pos
 	parent.add_child(pad_node)
+	if owner_id > 0:
+		_safe_zones.append({"owner_id": owner_id, "pos": pos, "half": 1.85})
+		var lbl := Label3D.new()
+		lbl.text = "RED SAFE ZONE" if owner_id == 1 else "BLUE SAFE ZONE"
+		lbl.position = Vector3(0.0, 2.3, 0.0)
+		lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		lbl.font_size = 28
+		lbl.modulate = team_col.lightened(0.25)
+		pad_node.add_child(lbl)
 
 	# Base metallic platform
 	var base_mat := _mat_metallic(Color(0.12, 0.14, 0.2), 0.8, 0.2)
@@ -3204,10 +3377,14 @@ func _build_2d_environment() -> void:
 	_add_2d_wall_neon(env_2d, Vector2(-400, 0),  Vector2(32, 800), outer_col, trim_red)    # west  (x = -12)
 	_add_2d_wall_neon(env_2d, Vector2(400, 0),   Vector2(32, 800), outer_col, trim_blue)   # east  (x = +12)
 
-	# Inner maze walls — A (-4,-4) 8x1 m, B (0,0) 1x9 m, C (4,4) 8x1 m
-	_add_2d_wall_neon(env_2d, Vector2(-128, -128), Vector2(256, 32), wall_col, inner_edge) # A
-	_add_2d_wall_neon(env_2d, Vector2(0, 0),       Vector2(32, 288), wall_col, inner_edge) # B
-	_add_2d_wall_neon(env_2d, Vector2(128, 128),   Vector2(256, 32), wall_col, inner_edge) # C
+	# Inner maze walls (dynamic: Z-shape for presets, user planes for CUSTOM)
+	_inner_walls_2d = Node2D.new()
+	_inner_walls_2d.name = "InnerWalls2D"
+	env_2d.add_child(_inner_walls_2d)
+	_rebuild_inner_walls_2d()
+
+	# Second 2D Arena — top-down shadow of the 48x48 m Sky Arena at (0, -1792)
+	_build_sky_2d_arena(env_2d)
 
 	# --- Players (spawn from NetworkManager.get_roster()) ---
 	_spawned_2d.clear()
@@ -3277,6 +3454,68 @@ func _build_2d_spawn_pad(parent: Node2D, pos: Vector2, team_col: Color) -> void:
 	glow.texture = _generate_radial_gradient_texture()
 	glow.texture_scale = 1.2
 	pad.add_child(glow)
+
+
+## 2D projection (32 px = 1 m) of the 48x48 m Sky Arena centered at (0, 4, -56).
+## Center in 2D = (0, -1792), interior = [-768, 768] x [-2560, -1024].
+func _build_sky_2d_arena(parent: Node2D) -> void:
+	var c := Vector2(0.0, -1792.0)
+	var half := 768.0
+	var size := 1536.0
+
+	var bg := ColorRect.new()
+	bg.size = Vector2(2400.0, 2200.0)
+	bg.position = c - Vector2(1200.0, 1100.0)
+	bg.color = Color(0.02, 0.03, 0.07)
+	parent.add_child(bg)
+
+	# 4 m (128 px) cyan floor grid
+	var grid_col := Color(0.12, 0.55, 0.95, 0.35)
+	for i in range(-24, 25, 4):
+		var g: float = float(i) * 32.0
+		var vline := ColorRect.new()
+		vline.size = Vector2(2.0, size)
+		vline.position = c + Vector2(g - 1.0, -half)
+		vline.color = grid_col
+		parent.add_child(vline)
+		var hline := ColorRect.new()
+		hline.size = Vector2(size, 2.0)
+		hline.position = c + Vector2(-half, g - 1.0)
+		hline.color = grid_col
+		parent.add_child(hline)
+
+	var wall_col   := Color(0.09, 0.11, 0.17)
+	var outer_col  := Color(0.11, 0.13, 0.20)
+	var trim_red   := Color(1.0, 0.2, 0.1)
+	var trim_blue  := Color(0.15, 0.45, 1.0)
+	var edge_cyan  := Color(0.2, 0.85, 1.0)
+
+	# Outer border walls
+	_add_2d_wall_neon(parent, c + Vector2(0, -half - 16.0), Vector2(size + 32.0, 32.0), outer_col, trim_red)
+	_add_2d_wall_neon(parent, c + Vector2(0,  half + 16.0), Vector2(size + 32.0, 32.0), outer_col, trim_blue)
+	_add_2d_wall_neon(parent, c + Vector2(-half - 16.0, 0), Vector2(32.0, size + 32.0), outer_col, trim_red)
+	_add_2d_wall_neon(parent, c + Vector2( half + 16.0, 0), Vector2(32.0, size + 32.0), outer_col, trim_blue)
+
+	# 4 Corner beacon towers + 4 quadrant L-walls + 4 support pillars
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			_add_2d_wall_neon(parent, c + Vector2(sx * (half - 16.0), sz * (half - 16.0)), Vector2(64.0, 64.0), outer_col, edge_cyan)
+			_add_2d_wall_neon(parent, c + Vector2(sx * 448.0, sz * 480.0), Vector2(256.0, 32.0), wall_col, edge_cyan)
+			_add_2d_wall_neon(parent, c + Vector2(sx * 560.0, sz * 368.0), Vector2(32.0, 256.0), wall_col, edge_cyan)
+			_add_2d_wall_neon(parent, c + Vector2(sx * 272.0, sz * 272.0), Vector2(51.2, 51.2), wall_col, edge_cyan)
+
+	# Central citadel visual marker (open floor / non-blocking outline)
+	var cit_col := Color(0.2, 0.85, 1.0, 0.45)
+	for strip in [
+			[c + Vector2(-192.0, -192.0), Vector2(384.0, 4.0)],
+			[c + Vector2(-192.0,  188.0), Vector2(384.0, 4.0)],
+			[c + Vector2(-192.0, -192.0), Vector2(4.0, 384.0)],
+			[c + Vector2( 188.0, -192.0), Vector2(4.0, 384.0)]]:
+		var cr := ColorRect.new()
+		cr.position = strip[0]
+		cr.size = strip[1]
+		cr.color = cit_col
+		parent.add_child(cr)
 
 
 func _add_2d_wall_neon(parent: Node2D, pos: Vector2, sz: Vector2, col: Color, neon_col: Color) -> void:
@@ -3576,12 +3815,108 @@ func _build_hud() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed:
+	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_R and event.ctrl_pressed:
 			if GameManager:
 				GameManager.restart()
 			else:
 				get_tree().reload_current_scene()
+		elif GameManager and GameManager.matches_bound_event("map_builder", event) and menu_instance == null and _controls_menu == null:
+			_toggle_custom_map_editor()
+		elif GameManager and GameManager.matches_bound_event("controls_menu", event) and menu_instance == null and _map_editor == null:
+			_toggle_controls_menu()
+
+
+func _on_custom_map_changed() -> void:
+	_rebuild_inner_walls_3d()
+	_rebuild_inner_walls_2d()
+	if hud and hud.has_method("refresh_mode_label"):
+		hud.call("refresh_mode_label")
+	# Force AI controllers to rebuild their 2D navigation graph on the next tick.
+	for b in [p1_2d, p2_2d]:
+		if b and is_instance_valid(b):
+			var ctrl = b.get("ai_controller")
+			if ctrl and is_instance_valid(ctrl):
+				ctrl.set("_tactical_graph_2d", null)
+				ctrl.set("_target_attack_node_id", -1)
+				ctrl.set("_traversal_edges_2d", [])
+
+
+func _rebuild_inner_walls_3d() -> void:
+	if _inner_walls_3d == null or not is_instance_valid(_inner_walls_3d):
+		return
+	for c in _inner_walls_3d.get_children():
+		c.queue_free()
+	var walls: Array = GameManager.get_active_inner_walls_2d() if GameManager else []
+	var inner_mat := _mat_metallic(Color(0.10, 0.12, 0.18), 0.35, 0.5)
+	var is_custom: bool = (GameManager != null and GameManager.selected_map == GameManager.MAP_CUSTOM)
+	for i in walls.size():
+		var w: Dictionary = walls[i]
+		var cx: float = float(w.get("x", 0.0)) / 32.0
+		var cz: float = float(w.get("y", 0.0)) / 32.0
+		var sx: float = maxf(float(w.get("w", 32.0)) / 32.0, 0.5)
+		var sz: float = maxf(float(w.get("h", 32.0)) / 32.0, 0.5)
+		var col := Color(str(w.get("color", "#33b3ff")))
+		var h: float = 2.0 if is_custom else 4.0
+		_add_3d_box_mat(_inner_walls_3d, Vector3(cx, h * 0.5, cz), Vector3(sx, h, sz), inner_mat)
+		var edge_mat := _mat_emissive(col, 1.2)
+		_add_3d_box_mat(_inner_walls_3d, Vector3(cx, h + 0.02, cz), Vector3(sx + 0.04, 0.06, sz + 0.04), edge_mat)
+		if i < 4:
+			_add_point_light_3d(_inner_walls_3d, Vector3(cx, h * 0.65, cz), col, 1.5, 6.5)
+
+
+func _rebuild_inner_walls_2d() -> void:
+	if _inner_walls_2d == null or not is_instance_valid(_inner_walls_2d):
+		return
+	for c in _inner_walls_2d.get_children():
+		c.queue_free()
+	var walls: Array = GameManager.get_active_inner_walls_2d() if GameManager else []
+	var wall_col := Color(0.10, 0.12, 0.18)
+	for w in walls:
+		var pos := Vector2(float(w.get("x", 0.0)), float(w.get("y", 0.0)))
+		var sz := Vector2(maxf(float(w.get("w", 32.0)), 16.0), maxf(float(w.get("h", 32.0)), 16.0))
+		var neon := Color(str(w.get("color", "#33b3ff")))
+		_add_2d_wall_neon(_inner_walls_2d, pos, sz, wall_col, neon)
+
+
+func _toggle_custom_map_editor() -> void:
+	if _map_editor and is_instance_valid(_map_editor):
+		_map_editor.call("_on_save_and_close")
+		return
+	_prev_mouse_mode = Input.mouse_mode
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if GameManager and GameManager.timer:
+		_prev_timer_paused = GameManager.timer.paused
+		GameManager.timer.paused = true
+	var ed_script := preload("res://Scripts/CustomMapEditor.gd")
+	_map_editor = ed_script.new()
+	add_child(_map_editor)
+	_map_editor.connect("closed", func(_saved: bool):
+		_map_editor = null
+		Input.mouse_mode = _prev_mouse_mode
+		if GameManager and GameManager.timer:
+			GameManager.timer.paused = _prev_timer_paused
+	)
+
+
+func _toggle_controls_menu() -> void:
+	if _controls_menu and is_instance_valid(_controls_menu):
+		_controls_menu.call("_close")
+		return
+	_prev_mouse_mode = Input.mouse_mode
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if GameManager and GameManager.timer:
+		_prev_timer_paused = GameManager.timer.paused
+		GameManager.timer.paused = true
+	var cm_script := preload("res://Scripts/ControlsMenu.gd")
+	_controls_menu = cm_script.new()
+	add_child(_controls_menu)
+	_controls_menu.connect("closed", func():
+		_controls_menu = null
+		Input.mouse_mode = _prev_mouse_mode
+		if GameManager and GameManager.timer:
+			GameManager.timer.paused = _prev_timer_paused
+	)
 
 
 func _build_help_overlay() -> PanelContainer:
@@ -4074,41 +4409,17 @@ func _run_bench() -> void:
 ## Instances the Blender-made COL vehicle (Assets/Veh_GreenCrane.glb) under the 3D
 ## environment with a solid box collider. Returns the spawned root, or null when
 ## the asset is missing (the game then simply runs without the prop).
-func _spawn_col_vehicle(parent: Node3D) -> Node3D:
+func _spawn_col_vehicle(parent: Node3D, spawn_pos: Vector3 = VEH_SPAWN_POS) -> Node3D:
 	if parent == null or not ResourceLoader.exists(VEH_SCENE_PATH):
 		return null
-	var ps := load(VEH_SCENE_PATH) as PackedScene
-	if ps == null:
-		return null
-	var veh := ps.instantiate() as Node3D
-	if veh == null:
-		return null
-	veh.name = "COL_Vehicle"
-	veh.position = VEH_SPAWN_POS
-	veh.rotation_degrees = Vector3(0.0, VEH_SPAWN_YAW_DEG, 0.0)
-	var body := StaticBody3D.new()
-	body.name = "COL_Vehicle_Col"
-	body.collision_layer = 1
-	body.collision_mask = 0
-	var shape := BoxShape3D.new()
-	shape.size = Vector3(2.02, 2.00, 3.05)
-	var cs := CollisionShape3D.new()
-	cs.name = "COL_Vehicle_Shape"
-	cs.shape = shape
-	cs.position = Vector3(0.0, 1.00, 0.02)
-	body.add_child(cs)
-	veh.add_child(body)
-	# Shadowless work-light above the machine so it reads in the dark SE corner
-	var lamp := OmniLight3D.new()
-	lamp.name = "COL_Vehicle_Lamp"
-	lamp.position = Vector3(0.0, 4.1, 0.0)
-	lamp.light_color = Color(1.0, 0.92, 0.80)
-	lamp.light_energy = 3.2
-	lamp.omni_range = 9.0
-	lamp.shadow_enabled = false
-	veh.add_child(lamp)
-	veh.add_to_group("col_vehicle")
+	var truck_script := preload("res://Scripts/DrivableTruck.gd")
+	var veh := CharacterBody3D.new()
+	veh.set_script(truck_script)
 	parent.add_child(veh)
+	var ok: bool = bool(veh.call("setup", VEH_SCENE_PATH, spawn_pos, VEH_SPAWN_YAW_DEG))
+	if not ok:
+		veh.queue_free()
+		return null
 	return veh
 
 

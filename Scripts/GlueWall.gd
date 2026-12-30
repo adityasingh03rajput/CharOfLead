@@ -42,6 +42,10 @@ var _ending: bool = false
 var _cracks: Array = []
 var _crack_stage: int = 0
 var _tw: Tween
+var portal_open: bool = false
+var portal_target: int = 0   # 0 = Same Arena, 1 = Other Arena
+var _portal_lbl: Label3D = null
+var _portal_ring: MeshInstance3D = null
 
 
 ## Procedural glacial ice texture: Voronoi facets + frost veins + cyan depth glow.
@@ -179,6 +183,7 @@ func _ready() -> void:
 	shard_mat.roughness = 0.22
 
 	# ── collision: layer-1 StaticBody blocks rays/LOS/movement for both sides ──
+	add_to_group("glue_walls")
 	body = StaticBody3D.new()
 	body.name = "Body"
 	body.collision_layer = 1
@@ -395,6 +400,7 @@ func shatter() -> void:
 	_ending = true
 	set_physics_process(false)
 	remove_from_group("glue_walls_3d")
+	remove_from_group("glue_walls")
 	if body != null:
 		body.collision_layer = 0
 		body.collision_mask = 0
@@ -438,12 +444,16 @@ func _spawn_shards() -> void:
 		var vel: Vector3 = basis_rot * Vector3(rng.randf_range(-3.2, 3.2), rng.randf_range(1.5, 4.6), rng.randf_range(-3.0, 3.0))
 		var spin: Vector3 = Vector3(rng.randf_range(-9.0, 9.0), rng.randf_range(-9.0, 9.0), rng.randf_range(-9.0, 9.0))
 		var target: Vector3 = p0 + vel * 0.48 + Vector3.DOWN * (4.9 * 0.48 * 0.48)
-		var tw := create_tween()
+		var tw := m.create_tween()
 		tw.set_parallel(true)
 		tw.tween_property(m, "global_position", target, 0.48).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 		tw.tween_property(m, "rotation", m.rotation + spin, 0.48)
 		tw.tween_property(m, "scale", Vector3.ZERO, 0.48).set_delay(0.22)
 		tw.chain().tween_callback(m.queue_free)
+		get_tree().create_timer(0.65).timeout.connect(func():
+			if is_instance_valid(m):
+				m.queue_free()
+		)
 
 
 func hp_ratio() -> float:
@@ -489,3 +499,65 @@ func _physics_process(delta: float) -> void:
 		if b != null and is_instance_valid(b) and b.has_method("apply_glue"):
 			if int(b.get("player_id")) != owner_pid:
 				b.call("apply_glue", GLUE_TIME)
+	if portal_open and _portal_ring != null and is_instance_valid(_portal_ring):
+		_portal_ring.rotate_z(2.4 * delta)
+
+
+func set_portal_hint(show_hint: bool) -> void:
+	if portal_open:
+		return
+	if _portal_lbl == null:
+		if not show_hint:
+			return
+		_ensure_portal_visuals()
+	_portal_lbl.visible = show_hint
+	if show_hint:
+		_portal_lbl.text = "[P] OPEN PORTAL"
+		_portal_lbl.modulate = Color(0.55, 0.90, 1.0)
+
+
+func set_portal_open(open: bool, cross_used: bool, target_mode: int = -1) -> void:
+	portal_open = open
+	if target_mode >= 0:
+		portal_target = target_mode
+	if cross_used and portal_target == 1:
+		portal_target = 0
+	if open:
+		_ensure_portal_visuals()
+	if _portal_ring != null:
+		_portal_ring.visible = open
+	if _portal_lbl != null:
+		_portal_lbl.visible = open
+		if open:
+			var dest_txt := "OTHER ARENA (1x)" if portal_target == 1 else "SAME ARENA"
+			_portal_lbl.text = "[WALK IN] -> " + dest_txt + "  |  [P] SWITCH/CLOSE"
+			_portal_lbl.modulate = Color(0.75, 0.45, 1.0) if portal_target == 1 else Color(0.35, 0.95, 1.0)
+
+
+func _ensure_portal_visuals() -> void:
+	if _portal_ring == null:
+		_portal_ring = MeshInstance3D.new()
+		var tm := TorusMesh.new()
+		tm.inner_radius = 0.72
+		tm.outer_radius = 0.92
+		tm.rings = 16
+		tm.ring_segments = 12
+		var pmat := StandardMaterial3D.new()
+		pmat.albedo_color = Color(0.65, 0.30, 1.0, 0.85)
+		pmat.emission_enabled = true
+		pmat.emission = Color(0.55, 0.25, 1.0)
+		pmat.emission_energy_multiplier = 2.4
+		pmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		tm.material = pmat
+		_portal_ring.mesh = tm
+		_portal_ring.position = Vector3(0.0, HEIGHT * 0.5, 0.0)
+		_portal_ring.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+		_portal_ring.visible = false
+		add_child(_portal_ring)
+	if _portal_lbl == null:
+		_portal_lbl = Label3D.new()
+		_portal_lbl.position = Vector3(0.0, HEIGHT + 0.55, 0.0)
+		_portal_lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		_portal_lbl.font_size = 34
+		_portal_lbl.visible = false
+		add_child(_portal_lbl)

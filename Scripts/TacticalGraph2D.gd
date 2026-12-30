@@ -16,6 +16,7 @@ class TacGraphNode:
 
 var _nodes: Dictionary = {} # id -> GraphNode (using class or dictionary representation)
 var _astar: AStar2D = AStar2D.new()
+var _wall_boxes: Array[Rect2] = []
 
 # Arena grid dimensions & bounds (State B cross-section)
 const ARENA_CENTER := Vector2(0.0, 0.0)
@@ -29,45 +30,71 @@ func _init() -> void:
 func build_graph(space_state: PhysicsDirectSpaceState2D = null) -> void:
 	_nodes.clear()
 	_astar.clear()
+	_wall_boxes = _outer_wall_boxes()
 
 	# Surfaces sampled from the REAL 2D arena (= top-down shadow of the 3D arena).
-	# Screen coords: smaller y is HIGHER. Walls (px):
-	#   A  x -256..0    y -144..-112   (top face y=-144, underside y=-112)
-	#   B  x  -16..16   y -144..144    (faces x=-16 / +16; A embeds its left face
-	#                                   for y<-112, C embeds its right face for y>112)
-	#   C  x    0..256  y  112..144    (top face y=112, underside y=144)
-	#   arena interior x,y in ±384. Player body 32 x 60 (half 16 x 30).
-	# Nodes are PLAYER-CENTRE lines (surface ± half body).
-
 	var node_list: Array = []
+	var is_custom: bool = (GameManager != null and GameManager.selected_map == GameManager.MAP_CUSTOM)
 
-	# --- Upper shelf: standing on top of Wall A (y = -144 - 30) ---
-	for x in range(-240, -20, 25):
-		node_list.append({"pos": Vector2(x, -174.0), "surf": SurfaceType.FLOOR, "norm": Vector2.UP})
+	if is_custom:
+		for w in GameManager.get_active_inner_walls_2d():
+			var cx: float = float(w.get("x", 0.0))
+			var cy: float = float(w.get("y", 0.0))
+			var bw: float = maxf(float(w.get("w", 32.0)), 16.0)
+			var bh: float = maxf(float(w.get("h", 32.0)), 16.0)
+			var rect := Rect2(Vector2(cx - bw * 0.5, cy - bh * 0.5), Vector2(bw, bh))
+			_wall_boxes.append(rect)
+			# Top walkable surface (FLOOR)
+			var x_lo := int(rect.position.x + 12.0)
+			var x_hi := int(rect.end.x - 12.0)
+			if x_hi >= x_lo:
+				for x in range(x_lo, x_hi + 1, 28):
+					node_list.append({"pos": Vector2(float(x), rect.position.y - 30.0), "surf": SurfaceType.FLOOR, "norm": Vector2.UP})
+				# Underside hanging surface (CEILING)
+				for x in range(x_lo, x_hi + 1, 35):
+					node_list.append({"pos": Vector2(float(x), rect.end.y + 30.0), "surf": SurfaceType.CEILING, "norm": Vector2.DOWN})
+			# Side climbing surfaces when tall enough
+			if bh >= 48.0:
+				for y in range(int(rect.position.y + 12.0), int(rect.end.y - 12.0) + 1, 28):
+					node_list.append({"pos": Vector2(rect.position.x - 16.0, float(y)), "surf": SurfaceType.WALL_RIGHT, "norm": Vector2.LEFT})
+					node_list.append({"pos": Vector2(rect.end.x + 16.0, float(y)), "surf": SurfaceType.WALL_LEFT, "norm": Vector2.RIGHT})
+	else:
+		_wall_boxes = WALL_BOXES.duplicate()
+		# Screen coords: smaller y is HIGHER. Walls (px):
+		#   A  x -256..0    y -144..-112   (top face y=-144, underside y=-112)
+		#   B  x  -16..16   y -144..144    (faces x=-16 / +16; A embeds its left face
+		#                                   for y<-112, C embeds its right face for y>112)
+		#   C  x    0..256  y  112..144    (top face y=112, underside y=144)
+		#   arena interior x,y in ±384. Player body 32 x 60 (half 16 x 30).
+		# Nodes are PLAYER-CENTRE lines (surface ± half body).
 
-	# --- Hanging under Wall A (its underside at y = -112 + 30) ---
-	for x in range(-240, -20, 35):
-		node_list.append({"pos": Vector2(x, -82.0), "surf": SurfaceType.CEILING, "norm": Vector2.DOWN})
+		# --- Upper shelf: standing on top of Wall A (y = -144 - 30) ---
+		for x in range(-240, -20, 25):
+			node_list.append({"pos": Vector2(x, -174.0), "surf": SurfaceType.FLOOR, "norm": Vector2.UP})
 
-	# --- Wall B left face (exposed below Wall A) ---
-	for y in range(-104, 145, 24):
-		node_list.append({"pos": Vector2(-32.0, y), "surf": SurfaceType.WALL_LEFT, "norm": Vector2.RIGHT})
+		# --- Hanging under Wall A (its underside at y = -112 + 30) ---
+		for x in range(-240, -20, 35):
+			node_list.append({"pos": Vector2(x, -82.0), "surf": SurfaceType.CEILING, "norm": Vector2.DOWN})
 
-	# --- Wall B right face (exposed above Wall C) ---
-	for y in range(-144, 105, 24):
-		node_list.append({"pos": Vector2(32.0, y), "surf": SurfaceType.WALL_RIGHT, "norm": Vector2.LEFT})
+		# --- Wall B left face (exposed below Wall A) ---
+		for y in range(-104, 145, 24):
+			node_list.append({"pos": Vector2(-32.0, y), "surf": SurfaceType.WALL_LEFT, "norm": Vector2.RIGHT})
 
-	# --- Corner waypoints (vault points around the wall ends) ---
-	node_list.append({"pos": Vector2(-248.0, -174.0), "surf": SurfaceType.FLOOR, "norm": Vector2.UP})
-	node_list.append({"pos": Vector2(0.0, -174.0),    "surf": SurfaceType.FLOOR, "norm": Vector2.UP})
+		# --- Wall B right face (exposed above Wall C) ---
+		for y in range(-144, 105, 24):
+			node_list.append({"pos": Vector2(32.0, y), "surf": SurfaceType.WALL_RIGHT, "norm": Vector2.LEFT})
 
-	# --- Lower shelf: standing on top of Wall C (y = 112 - 30) ---
-	for x in range(40, 255, 25):
-		node_list.append({"pos": Vector2(x, 82.0), "surf": SurfaceType.FLOOR, "norm": Vector2.UP})
+		# --- Corner waypoints (vault points around the wall ends) ---
+		node_list.append({"pos": Vector2(-248.0, -174.0), "surf": SurfaceType.FLOOR, "norm": Vector2.UP})
+		node_list.append({"pos": Vector2(0.0, -174.0),    "surf": SurfaceType.FLOOR, "norm": Vector2.UP})
 
-	# --- Hanging under Wall C (underside at y = 144 + 30) ---
-	for x in range(40, 255, 35):
-		node_list.append({"pos": Vector2(x, 174.0), "surf": SurfaceType.CEILING, "norm": Vector2.DOWN})
+		# --- Lower shelf: standing on top of Wall C (y = 112 - 30) ---
+		for x in range(40, 255, 25):
+			node_list.append({"pos": Vector2(x, 82.0), "surf": SurfaceType.FLOOR, "norm": Vector2.UP})
+
+		# --- Hanging under Wall C (underside at y = 144 + 30) ---
+		for x in range(40, 255, 35):
+			node_list.append({"pos": Vector2(x, 174.0), "surf": SurfaceType.CEILING, "norm": Vector2.DOWN})
 
 	# --- Arena Bottom Floor (y = 384 - 30) ---
 	for x in range(-360, 365, 35):
@@ -127,8 +154,18 @@ const WALL_BOXES: Array[Rect2] = [
 	Rect2(Vector2(384.0, -384.0), Vector2(32.0, 768.0))    # Outer east
 ]
 
+func _outer_wall_boxes() -> Array[Rect2]:
+	return [
+		Rect2(Vector2(-416.0, -416.0), Vector2(832.0, 32.0)),  # Outer north
+		Rect2(Vector2(-416.0, 384.0), Vector2(832.0, 32.0)),   # Outer south
+		Rect2(Vector2(-416.0, -384.0), Vector2(32.0, 768.0)),  # Outer west
+		Rect2(Vector2(384.0, -384.0), Vector2(32.0, 768.0)),   # Outer east
+	]
+
+
 func _is_segment_clear(p1: Vector2, p2: Vector2, space_state: PhysicsDirectSpaceState2D) -> bool:
-	for box: Rect2 in WALL_BOXES:
+	var boxes: Array[Rect2] = _wall_boxes if not _wall_boxes.is_empty() else WALL_BOXES
+	for box: Rect2 in boxes:
 		var r_top: Vector2    = box.position
 		var r_bottom: Vector2 = box.position + box.size
 		var r_right: Vector2  = Vector2(r_bottom.x, r_top.y)

@@ -395,12 +395,12 @@ func _handle_grapple(delta: float, input_x: float, input_y: float) -> bool:
 	_fire_was_down   = fire_down
 
 	# ── KP_0 edge-detect (P2 grapple bail / cancel) ──────────────────────
-	var e_down    := Input.is_physical_key_pressed(KEY_KP_0)
+	var e_down    := GameManager.is_bound_pressed("p2_stomp")
 	var e_pressed := e_down and not _e_was_down
 	_e_was_down   = e_down
 
-	# ── KP + held → P2 move keys (KP 8 4 6) steer the grapple reticle ──
-	var ctrl_held := Input.is_physical_key_pressed(KEY_KP_ADD)
+	# ── Steer grapple reticle while holding hop/steer modifier ──
+	var ctrl_held := GameManager.is_bound_pressed("p2_hop_mod")
 
 	match _grapple_state:
 		# ── OFF: press F to open reticle ─────────────────────────────────
@@ -707,7 +707,7 @@ func _physics_process_prof(delta: float) -> void:
 
 	var input_x = Input.get_axis(_act_left, _act_right)
 	var input_y = Input.get_axis(_act_up, _act_down)
-	var is_running := Input.is_physical_key_pressed(KEY_SHIFT) if _key_slot == 1 else Input.is_physical_key_pressed(KEY_KP_ENTER)
+	var is_running := GameManager.is_bound_pressed("p1_run") if _key_slot == 1 else GameManager.is_bound_pressed("p2_run")
 	var is_crouching := Input.is_action_pressed(_act_down)
 
 	if ai_controller and is_instance_valid(ai_controller) and ai_controller.has_method("get_virtual_input_2d"):

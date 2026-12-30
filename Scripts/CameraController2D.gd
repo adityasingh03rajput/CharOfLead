@@ -6,12 +6,24 @@ var target: Node2D
 var _current_preset: int = 0
 
 func _ready() -> void:
-	_apply_preset(0)
+	if GameManager:
+		_current_preset = clampi(GameManager.cam_2d_preset, 0, 1)
+		if not GameManager.controls_changed.is_connected(_sync_from_settings):
+			GameManager.controls_changed.connect(_sync_from_settings)
+	_apply_preset(_current_preset)
+
+
+func _sync_from_settings() -> void:
+	if GameManager:
+		_current_preset = clampi(GameManager.cam_2d_preset, 0, 1)
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("toggle_camera"):
 		_current_preset = (_current_preset + 1) % 2
+		if GameManager:
+			GameManager.cam_2d_preset = _current_preset
+			GameManager.save_controls()
 		_apply_preset(_current_preset)
 
 
@@ -31,9 +43,12 @@ func _process_prof(delta: float) -> void:
 		return
 		
 	if _current_preset == 0:
-		# Overview
-		global_position = global_position.lerp(Vector2.ZERO, 5.0 * delta)
-		zoom = zoom.lerp(Vector2(0.95, 0.95), 5.0 * delta)
+		# Overview — follow whichever 2D arena the target is in (Inner vs Sky Arena)
+		var in_sky := target != null and target.global_position.y < -704.0
+		var overview_pos := Vector2(0.0, -1792.0) if in_sky else Vector2.ZERO
+		var overview_zoom := Vector2(0.55, 0.55) if in_sky else Vector2(0.95, 0.95)
+		global_position = global_position.lerp(overview_pos, 5.0 * delta)
+		zoom = zoom.lerp(overview_zoom, 5.0 * delta)
 		rotation = lerp_angle(rotation, 0.0, 5.0 * delta)
 	else:
 		# First-Person / Follow View — the target (the human's fighter) looking at

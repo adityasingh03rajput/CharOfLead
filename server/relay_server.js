@@ -1,9 +1,8 @@
 // DiWall Cloud Relay Server (Node.js WebSocket Broker + Match Control Plane)
 // Hardened: fail-closed HMAC auth, guest tokens, per-IP/per-connection rate limits,
-// payload caps, ping/pong heartbeat, aggregate-only /lobby, restricted CORS,
-// no public room codes or shard IPs. 2P room-code WebSocket envelope preserved.
-// Pure ticket/token helpers accept `env` so a Cloudflare Worker + Durable Object
-// can reuse them verbatim to mint/verify tickets from DO-held room state.
+// payload caps, ping/pong heartbeat, aggregate-only /lobby, restricted CORS.
+// Step 5: N-player rooms (up to 32) with broadcast relay + dedicated-shard tickets.
+// Pure ticket/token helpers accept `env` for Cloudflare Worker / Durable Object reuse.
 
 const { WebSocketServer } = require('ws');
 const http = require('http');
@@ -27,6 +26,8 @@ const MAX_WS_PAYLOAD = 16 * 1024;
 const MAX_CONNECTIONS = Number(process.env.MAX_CONNECTIONS || 256);
 const MAX_CONNECTIONS_PER_IP = Number(process.env.MAX_CONNECTIONS_PER_IP || 16);
 const MAX_ROOMS = Number(process.env.MAX_ROOMS || 64);
+const MAX_ROOM_PLAYERS = Math.max(2, Math.min(32, Number(process.env.MAX_ROOM_PLAYERS || 32)));
+const FRIEND_ROOM_CAPACITY = Math.max(2, Math.min(MAX_ROOM_PLAYERS, Number(process.env.FRIEND_ROOM_CAPACITY || 2)));
 const HTTP_RATE_WINDOW_MS = 60 * 1000;
 const HTTP_RATE_MAX = Number(process.env.HTTP_RATE_MAX || 60);
 const WS_MSG_WINDOW_MS = 1000;
@@ -114,10 +115,10 @@ if (typeof module !== 'undefined' && module.exports) {
 }
 
 // ── Runtime state + limits ────────────────────────────────────────────────────
-const rooms = new Map();       // roomCode -> { hostWs, clientWs, createdAt, shardIp, shardPort, lastActivity }
+const rooms = new Map();       // roomCode -> { hostWs, members:Set, capacity, mode, shardIp, shardPort, lastActivity }
 const wsTicketRooms = new Map(); // ws -> roomCode
-const httpRate = new Map();    // ip -> [windowStart, count]
-const ipConns = new Map();     // ip -> Set<ws>
+const httpRate = new Map();
+const ipConns = new Map();
 let connectionCount = 0;
 
 function clientIp(req) {
@@ -174,6 +175,27 @@ function generateRoomCode() {
 function sendJson(ws, obj) {
     if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
 }
+function broadcastRoom(room, obj, exceptWs) {
+    if (!room) return;
+    for (const m of room.members) if (m !== exceptWs) sendJson(m, obj);
+}
+function makeRoom(hostWs, mode, capacity, forcedCode = "") {
+    const cap = Math.max(2, Math.min(MAX_ROOM_PLAYERS, Number(capacity) || FRIEND_ROOM_CAPACITY));
+    const code = (/^\d{6}$/.test(String(forcedCode)) && !rooms.has(String(forcedCode))) ? String(forcedCode) : generateRoomCode();
+    const room = {
+        hostWs, members: new Set(), capacity: cap,
+        mode: mode === 'dedicated' ? 'dedicated' : 'friend',
+        lastActivity: Date.now(), shardIp: DEFAULT_SHARD_IP, shardPort: DEFAULT_SHARD_PORT,
+    };
+    if (hostWs) room.members.add(hostWs);
+    rooms.set(code, room);
+    return [code, room];
+}
+function livePlayers(room) {
+    let n = 0;
+    for (const m of room.members) if (m.readyState === 1) n++;
+    return n;
+}
 function assignShard(ws, code) {
     const room = rooms.get(code);
     const ticket = issueMatchTicket(code, {
@@ -181,19 +203,21 @@ function assignShard(ws, code) {
         MATCH_SHARD_PORT: room ? room.shardPort : DEFAULT_SHARD_PORT,
     });
     if (ws && !wsTicketRooms.has(ws)) wsTicketRooms.set(ws, code);
-    sendJson(ws, { t: 'shard_assign', type: 'shard_assign', ...ticket });
-    return ticket;
+    const payload = {
+        t: 'shard_assign', type: 'shard_assign', ...ticket,
+        mode: room ? room.mode : 'dedicated',
+        capacity: room ? room.capacity : MAX_ROOM_PLAYERS,
+        max_players: room ? room.capacity : MAX_ROOM_PLAYERS,
+    };
+    sendJson(ws, payload);
+    return payload;
 }
 function readBody(req) {
     return new Promise((resolve) => {
         let raw = '';
         let tooBig = false;
         req.on('data', (chunk) => {
-            if (raw.length + chunk.length > MAX_HTTP_BODY) {
-                tooBig = true;
-                req.destroy();
-                return;
-            }
+            if (raw.length + chunk.length > MAX_HTTP_BODY) { tooBig = true; req.destroy(); return; }
             raw += chunk;
         });
         req.on('end', () => {
@@ -209,8 +233,7 @@ function pruneRooms() {
     const rateCutoff = now - HTTP_RATE_WINDOW_MS * 5;
     for (const [ip, rec] of httpRate) if (rec[0] < rateCutoff) httpRate.delete(ip);
     for (const [code, room] of rooms.entries()) {
-        const live = (room.hostWs && room.hostWs.readyState === 1) || (room.clientWs && room.clientWs.readyState === 1);
-        if (!live && now - room.lastActivity > ROOM_EMPTY_TTL_MS) rooms.delete(code);
+        if (livePlayers(room) === 0 && now - room.lastActivity > ROOM_EMPTY_TTL_MS) rooms.delete(code);
     }
 }
 const pruneTimer = setInterval(pruneRooms, 60000);
@@ -222,15 +245,8 @@ const server = http.createServer(async (req, res) => {
         const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
         const ip = clientIp(req);
         const cors = corsHeaders(req);
-        if (req.method === 'OPTIONS') {
-            res.writeHead(204, cors);
-            res.end();
-            return;
-        }
-        if (!checkHttpRate(ip)) {
-            json(req, res, 429, { ok: false, error: 'rate limited' });
-            return;
-        }
+        if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
+        if (!checkHttpRate(ip)) { json(req, res, 429, { ok: false, error: 'rate limited' }); return; }
         if ((req.method === 'GET' || req.method === 'POST') && url.pathname === '/auth/guest') {
             json(req, res, 200, { ok: true, ...issueGuestToken() });
             return;
@@ -246,54 +262,37 @@ const server = http.createServer(async (req, res) => {
         }
         if (req.method === 'GET' && url.pathname === '/lobby') {
             // Aggregate counts only: never expose room codes, player identities, or shard IPs.
-            let open = 0, players = 0;
+            let open = 0, players = 0, capacity = 0;
             for (const room of rooms.values()) {
-                const h = !!(room.hostWs && room.hostWs.readyState === 1);
-                const c = !!(room.clientWs && room.clientWs.readyState === 1);
-                if (h || c) open++;
-                players += (h ? 1 : 0) + (c ? 1 : 0);
+                const n = livePlayers(room);
+                if (n > 0) { open++; players += n; capacity += room.capacity; }
             }
-            json(req, res, 200, { ok: true, open_rooms: open, players });
+            json(req, res, 200, { ok: true, open_rooms: open, players, capacity, max_room_players: MAX_ROOM_PLAYERS });
             return;
         }
         if (req.method === 'POST' && url.pathname === '/match') {
             const body = await readBody(req);
-            if (body.__invalidJson || body.__tooBig) {
-                json(req, res, 400, { ok: false, error: 'invalid JSON' });
-                return;
-            }
+            if (body.__invalidJson || body.__tooBig) { json(req, res, 400, { ok: false, error: 'invalid JSON' }); return; }
+            const mode = body.mode === 'friend' ? 'friend' : 'dedicated';
+            const wantCap = mode === 'friend' ? FRIEND_ROOM_CAPACITY : MAX_ROOM_PLAYERS;
             let code = String(body.room || '').trim();
+            let room = code ? rooms.get(code) : null;
             if (code) {
-                if (!/^\d{6}$/.test(code)) {
-                    json(req, res, 400, { ok: false, error: 'room must be a 6-digit code' });
-                    return;
-                }
-                if (!rooms.has(code)) {
-                    if (rooms.size >= MAX_ROOMS) {
-                        json(req, res, 503, { ok: false, error: 'rooms full' });
-                        return;
-                    }
-                    rooms.set(code, {
-                        hostWs: null, clientWs: null, lastActivity: Date.now(),
-                        shardIp: DEFAULT_SHARD_IP, shardPort: DEFAULT_SHARD_PORT,
-                    });
+                if (!/^\d{6}$/.test(code)) { json(req, res, 400, { ok: false, error: 'room must be a 6-digit code' }); return; }
+                if (!room) {
+                    if (rooms.size >= MAX_ROOMS) { json(req, res, 503, { ok: false, error: 'rooms full' }); return; }
+                    [code, room] = makeRoom(null, mode, wantCap, code);
                 }
             } else {
-                for (const [existing, room] of rooms.entries()) {
-                    if (!room.hostWs || !room.clientWs) { code = existing; break; }
+                for (const [existing, r] of rooms.entries()) {
+                    if (r.mode === mode && livePlayers(r) < r.capacity) { code = existing; room = r; break; }
                 }
                 if (!code) {
-                    if (rooms.size >= MAX_ROOMS) {
-                        json(req, res, 503, { ok: false, error: 'rooms full' });
-                        return;
-                    }
-                    code = generateRoomCode();
-                    rooms.set(code, {
-                        hostWs: null, clientWs: null, lastActivity: Date.now(),
-                        shardIp: DEFAULT_SHARD_IP, shardPort: DEFAULT_SHARD_PORT,
-                    });
+                    if (rooms.size >= MAX_ROOMS) { json(req, res, 503, { ok: false, error: 'rooms full' }); return; }
+                    [code, room] = makeRoom(null, mode, wantCap);
                 }
             }
+            if (livePlayers(room) >= room.capacity) { json(req, res, 503, { ok: false, error: 'room full' }); return; }
             const ticket = assignShard(null, code);
             json(req, res, 200, { ok: true, ...ticket });
             return;
@@ -305,7 +304,7 @@ const server = http.createServer(async (req, res) => {
     }
 });
 
-// ── Authenticated WebSocket upgrade + hardened broker ─────────────────────────
+// ── Authenticated WebSocket upgrade + N-player broker ─────────────────────────
 const wss = new WebSocketServer({
     server,
     maxPayload: MAX_WS_PAYLOAD,
@@ -314,8 +313,7 @@ const wss = new WebSocketServer({
         if (connectionCount >= MAX_CONNECTIONS) return false;
         const peers = ipConns.get(ip);
         if (peers && peers.size >= MAX_CONNECTIONS_PER_IP) return false;
-        const token = tokenFromReq(info.req);
-        return verifyGuestToken(token) && checkHttpRate(ip);
+        return verifyGuestToken(tokenFromReq(info.req)) && checkHttpRate(ip);
     },
 });
 
@@ -363,13 +361,18 @@ wss.on('connection', (ws, req) => {
         if (currentRoom && rooms.has(currentRoom)) {
             const room = rooms.get(currentRoom);
             room.lastActivity = Date.now();
-            if (isHost) {
-                if (room.clientWs && room.clientWs.readyState === 1) sendJson(room.clientWs, { type: 'peer_disconnected' });
-                rooms.delete(currentRoom);
-            } else {
-                room.clientWs = null;
-                if (room.hostWs && room.hostWs.readyState === 1) sendJson(room.hostWs, { type: 'peer_disconnected' });
+            room.members.delete(ws);
+            broadcastRoom(room, { type: 'peer_disconnected' }, ws);
+            if (room.hostWs === ws) {
+                const next = [...room.members].find(m => m.readyState === 1);
+                if (next) {
+                    room.hostWs = next;
+                    sendJson(next, { type: 'room_host', code: currentRoom });
+                } else {
+                    rooms.delete(currentRoom);
+                }
             }
+            if (room.members.size === 0) rooms.delete(currentRoom);
         }
     }
 
@@ -383,32 +386,30 @@ wss.on('connection', (ws, req) => {
             if (data.type === 'create_room') {
                 if (currentRoom) { sendJson(ws, { type: 'error', message: 'already in a room' }); return; }
                 if (rooms.size >= MAX_ROOMS) { sendJson(ws, { type: 'error', message: 'rooms full' }); return; }
-                const code = generateRoomCode();
-                rooms.set(code, {
-                    hostWs: ws, clientWs: null, lastActivity: Date.now(),
-                    shardIp: DEFAULT_SHARD_IP, shardPort: DEFAULT_SHARD_PORT,
-                });
+                const [code, room] = makeRoom(ws, data.mode, data.capacity || FRIEND_ROOM_CAPACITY);
                 currentRoom = code;
                 isHost = true;
-                sendJson(ws, { type: 'room_created', code });
+                sendJson(ws, { type: 'room_created', code, mode: room.mode, capacity: room.capacity });
                 assignShard(ws, code);
-                console.log(`Room ${code} created.`);
+                console.log(`Room ${code} (${room.mode}, cap ${room.capacity}) created.`);
             }
             else if (data.type === 'join_room') {
                 const code = String(data.code || '').trim();
                 if (!/^\d{6}$/.test(code)) { sendJson(ws, { type: 'error', message: 'invalid room code' }); return; }
                 const room = rooms.get(code);
-                if (room && !room.clientWs && room.hostWs && room.hostWs.readyState === 1) {
-                    room.clientWs = ws;
+                if (!room || !room.hostWs || room.hostWs.readyState !== 1) {
+                    sendJson(ws, { type: 'error', message: 'Room not found' });
+                } else if (livePlayers(room) >= room.capacity) {
+                    sendJson(ws, { type: 'error', message: 'Room not found or full' });
+                } else {
+                    room.members.add(ws);
                     room.lastActivity = Date.now();
                     currentRoom = code;
                     isHost = false;
-                    sendJson(ws, { type: 'room_joined', code });
+                    sendJson(ws, { type: 'room_joined', code, mode: room.mode, capacity: room.capacity, players: livePlayers(room) });
                     assignShard(ws, code);
-                    sendJson(room.hostWs, { type: 'peer_connected' });
-                    console.log(`Client joined room ${code}.`);
-                } else {
-                    sendJson(ws, { type: 'error', message: 'Room not found or full' });
+                    broadcastRoom(room, { type: 'peer_connected' }, ws);
+                    console.log(`Client joined room ${code} (${livePlayers(room)}/${room.capacity}).`);
                 }
             }
             else if (data.t === 'match_request' || data.t === 'shard_assign' || data.type === 'match_request') {
@@ -417,15 +418,11 @@ wss.on('connection', (ws, req) => {
                 } else {
                     let code = null;
                     for (const [existing, room] of rooms.entries()) {
-                        if (!room.clientWs && room.hostWs && room.hostWs.readyState === 1) { code = existing; break; }
+                        if (room.mode === 'dedicated' && livePlayers(room) < room.capacity) { code = existing; break; }
                     }
                     if (!code) {
                         if (rooms.size >= MAX_ROOMS) { sendJson(ws, { type: 'error', message: 'rooms full' }); return; }
-                        code = generateRoomCode();
-                        rooms.set(code, {
-                            hostWs: null, clientWs: null, lastActivity: Date.now(),
-                            shardIp: DEFAULT_SHARD_IP, shardPort: DEFAULT_SHARD_PORT,
-                        });
+                        [code] = makeRoom(null, 'dedicated', MAX_ROOM_PLAYERS);
                     }
                     assignShard(ws, code);
                 }
@@ -433,11 +430,9 @@ wss.on('connection', (ws, req) => {
             else if (data.type === 'relay') {
                 if (!currentRoom) { sendJson(ws, { type: 'error', message: 'not in a room' }); return; }
                 const room = rooms.get(currentRoom);
-                const target = room && (isHost ? room.clientWs : room.hostWs);
-                if (target && target.readyState === 1) {
-                    room.lastActivity = Date.now();
-                    sendJson(target, { type: 'relay', payload: data.payload });
-                }
+                if (!room) { sendJson(ws, { type: 'error', message: 'not in a room' }); return; }
+                room.lastActivity = Date.now();
+                broadcastRoom(room, { type: 'relay', payload: data.payload }, ws);
             }
             else {
                 sendJson(ws, { type: 'error', message: 'unknown message type' });

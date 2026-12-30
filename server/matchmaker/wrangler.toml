@@ -1,0 +1,21 @@
+name = "charoflead-matchmaker"
+main = "index.js"
+compatibility_date = "2025-01-01"
+
+[[durable_objects.bindings]]
+name = "MATCHMAKER"
+class_name = "MatchmakerDO"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["MatchmakerDO"]
+
+[vars]
+ALLOWED_ORIGINS = "https://perchance.org,http://localhost:8080,http://127.0.0.1:8080"
+
+# Optional: set to your relay URL for 2P P2P fallback (not for game traffic).
+# RELAY_URL = "wss://your-relay.example.com"
+
+# Secrets (set with `wrangler secret put`, never commit):
+#   MATCH_SECRET  — shared HMAC secret with relay_server.js and dedicated shards
+#   SHARD_SECRET  — optional separate secret for shard heartbeats

@@ -23,6 +23,12 @@ var _local_pid:      int  = 1    ## player id of this peer (1=Red, 2=Blue, 3..32
 var remote_peer_id:  int  = 0    ## legacy 2P shortcut
 var current_room_code: String = ""
 var _relay_token: String = ""  ## short-lived guest token for hardened relay auth
+var _relay_override: String = ""  ## per-match relay URL from a P2P ticket
+var matchmaker_url: String = ""  ## optional explicit control-plane base URL
+var match_ticket: Dictionary = {}
+var reconnect_token: String = ""  ## signed 15-min token (reclaim seat after disconnect)
+var _mm_guest_token: String = ""
+var _match_cancelled: bool = false
 
 var transport: String = "websocket"  ## "websocket" | "enet" | "webrtc"
 var server_port: int = DEFAULT_PORT
@@ -314,6 +320,8 @@ func _create_peer(kind: String, is_server: bool, target: String = "", port: int 
 
 
 func relay_base_url() -> String:
+	if _relay_override.strip_edges() != "":
+		return _relay_override.strip_edges()
 	for key in ["MATCH_RELAY_URL", "RELAY_URL"]:
 		var v := OS.get_environment(key).strip_edges()
 		if v != "":
@@ -340,7 +348,6 @@ func set_relay_token(tok: String) -> void:
 func fetch_relay_token() -> bool:
 	var req := HTTPRequest.new()
 	add_child(req)
-	req.timeout_sec = 4.0
 	req.request(relay_http_base() + "/auth/guest", [], HTTPClient.METHOD_GET, "")
 	var result: Array = await req.request_completed
 	req.queue_free()
@@ -352,6 +359,109 @@ func fetch_relay_token() -> bool:
 		_relay_token = str(parsed["token"])
 		return true
 	return false
+
+
+# ── Matchmaker (Cloudflare control plane; game traffic stays on ENet/UDP) ─────
+
+func matchmaker_base() -> String:
+	for key in ["MATCHMAKER_URL", "MATCHMAKER_HTTP"]:
+		var v := OS.get_environment(key).strip_edges()
+		if v != "":
+			return v.trim_suffix("/")
+	return matchmaker_url.strip_edges().trim_suffix("/")
+
+
+func _mm_request(verb: String, path: String, body: Dictionary = {}, token: String = "") -> Dictionary:
+	var base := matchmaker_base()
+	if base == "":
+		return {"ok": false, "error": "matchmaker not configured"}
+	var req := HTTPRequest.new()
+	add_child(req)
+	var headers := ["Content-Type: application/json"]
+	if token != "":
+		headers.append("Authorization: Bearer " + token)
+	var method := HTTPClient.METHOD_POST if verb == "POST" else HTTPClient.METHOD_GET
+	var payload := JSON.stringify(body) if verb == "POST" else ""
+	req.request(base + path, headers, method, payload)
+	var result: Array = await req.request_completed
+	req.queue_free()
+	if int(result[0]) != HTTPRequest.RESULT_SUCCESS:
+		return {"ok": false, "error": "HTTP error %d" % int(result[0])}
+	var code := int(result[1])
+	var parsed: Variant = JSON.parse_string(str(result[3].get_string_from_utf8()))
+	if not (parsed is Dictionary):
+		return {"ok": false, "error": "invalid JSON"}
+	var data: Dictionary = parsed
+	if code < 200 or code >= 300 or data.get("ok") != true:
+		return {"ok": false, "error": str(data.get("error", "HTTP %d" % code)), "code": code}
+	return {"ok": true, "code": code, "json": data}
+
+
+## Request a signed match ticket: least-loaded dedicated shard first, 2P P2P
+## fallback, or queue when dedicated-only capacity is full. Polls while queued.
+## Returns {"ok": true, "ticket": {...}} or {"ok": false, "error": "..."}.
+func request_match(opts: Dictionary = {}) -> Dictionary:
+	_match_cancelled = false
+	var guest := _mm_guest_token
+	if guest == "":
+		var gr := await _mm_request("GET", "/auth/guest")
+		if gr.get("ok") != true:
+			return gr
+		guest = str(gr["json"].get("token", ""))
+		_mm_guest_token = guest
+	var payload: Dictionary = {}
+	if opts.has("mode"):
+		payload["mode"] = str(opts["mode"])
+	if opts.has("allow_p2p"):
+		payload["allow_p2p"] = bool(opts["allow_p2p"])
+	if opts.has("reconnect_token"):
+		payload["reconnect_token"] = str(opts["reconnect_token"])
+	elif reconnect_token != "":
+		payload["reconnect_token"] = reconnect_token
+	var res := await _mm_request("POST", "/match", payload, guest)
+	if res.get("ok") != true:
+		return res
+	var ticket: Dictionary = res["json"]
+	var waits := 0
+	while ticket.get("queued") == true and waits < 60:
+		if _match_cancelled:
+			return {"ok": false, "error": "cancelled"}
+		await get_tree().create_timer(1.5).timeout
+		var st := await _mm_request("GET", "/match/status?token=" + guest.uri_encode(), {}, guest)
+		if st.get("ok") != true:
+			return st
+		ticket = st["json"]
+		waits += 1
+	if ticket.get("queued") == true:
+		return {"ok": false, "error": "still queued", "queue_position": int(ticket.get("queue_position", 0))}
+	if str(ticket.get("reconnect_token", "")) != "":
+		reconnect_token = str(ticket["reconnect_token"])
+	match_ticket = ticket
+	return {"ok": true, "ticket": ticket}
+
+
+func cancel_match() -> void:
+	_match_cancelled = true
+	if _mm_guest_token != "":
+		await _mm_request("POST", "/match/cancel", {}, _mm_guest_token)
+
+
+## Connect using a signed ticket. Dedicated tickets connect directly to
+## shard_ip:shard_port with ENet/UDP; P2P tickets use the 2P relay room.
+func connect_with_ticket(ticket: Dictionary) -> String:
+	if ticket.is_empty():
+		return "empty match ticket"
+	var mode := str(ticket.get("mode", "dedicated"))
+	var room := str(ticket.get("room", ""))
+	if mode == "p2p":
+		_relay_override = str(ticket.get("relay_url", ""))
+		if not await fetch_relay_token():
+			return "relay token failed"
+		return connect_client("websocket", room, DEFAULT_PORT, room)
+	var ip := str(ticket.get("shard_ip", ""))
+	if ip == "":
+		return "ticket missing shard_ip"
+	return connect_client("enet", ip, int(ticket.get("shard_port", DEFAULT_PORT)), room)
 
 
 func _resolve_ws_url(raw: String, port: int) -> String:
@@ -644,6 +754,9 @@ func notify_client_ready() -> void:
 	if is_host:
 		pass
 	else:
+		var mp := multiplayer
+		if mp == null or not mp.has_multiplayer_peer() or not (1 in mp.get_peers()):
+			return
 		rpc_id(1, "_rpc_client_ready")
 
 

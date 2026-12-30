@@ -120,6 +120,8 @@ func _ready() -> void:
 		_run_nplayer_probe()
 	if "--netsec-probe" in OS.get_cmdline_user_args() or "--netsec-probe" in OS.get_cmdline_args():
 		_run_netsec_probe()
+	if "--match-probe" in OS.get_cmdline_user_args() or "--match-probe" in OS.get_cmdline_args():
+		_run_match_probe()
 
 	_apply_cli_network()
 
@@ -136,7 +138,7 @@ func _is_cli_probe_mode() -> bool:
 			if flag in ["--test-visuals", "--aegis-smoke", "--ai-probe", "--probe-2d",
 				"--aero-probe", "--clone-probe", "--glue-probe", "--glue-throw-probe",
 				"--glue-shot", "--menu-probe", "--cam-shot", "--kp-probe", "--cam-probe",
-				"--bench", "--veh-probe", "--nplayer-probe", "--netsec-probe"]:
+				"--bench", "--veh-probe", "--nplayer-probe", "--netsec-probe", "--match-probe"]:
 				return true
 	return false
 
@@ -151,9 +153,16 @@ func _apply_cli_network() -> void:
 	var server_cmd := ""
 	var client_target := ""
 	var port := NetworkManager.DEFAULT_PORT
+	var do_match := false
 	for a in args:
 		var s := str(a)
-		if s == "--server" or s.begins_with("--server="):
+		if s == "--match" or s.begins_with("--match="):
+			do_match = true
+			if s.begins_with("--match="):
+				NetworkManager.matchmaker_url = s.trim_prefix("--match=")
+		elif s.begins_with("--matchmaker="):
+			NetworkManager.matchmaker_url = s.trim_prefix("--matchmaker=")
+		elif s == "--server" or s.begins_with("--server="):
 			server_cmd = s
 		elif s.begins_with("--client="):
 			client_target = s.trim_prefix("--client=")
@@ -173,6 +182,19 @@ func _apply_cli_network() -> void:
 				var bid := int(str(tok).strip_edges())
 				if bid > 0 and bid <= 32:
 					GameManager.set_bot(bid, true)
+	if do_match:
+		var res := await NetworkManager.request_match({})
+		if res.get("ok") != true:
+			_slog("[NETCLI] match failed err='%s'" % str(res.get("error", "")))
+			return
+		var ticket: Dictionary = res["ticket"]
+		var err := await NetworkManager.connect_with_ticket(ticket)
+		_slog("[NETCLI] match mode=%s room=%s ip=%s port=%s err='%s'" % [
+			str(ticket.get("mode", "")), str(ticket.get("room", "")), str(ticket.get("shard_ip", "")),
+			str(ticket.get("shard_port", 0)), str(err)])
+		if str(err) == "":
+			call_deferred("_start_game")
+		return
 	if OS.has_feature("dedicated_server") and server_cmd == "" and client_target == "" and room_code == "":
 		server_cmd = "--server"
 		_slog("[NETCLI] dedicated_server feature auto-host")
@@ -205,6 +227,35 @@ func _apply_cli_network() -> void:
 		await NetworkManager.fetch_relay_token()
 		var err := NetworkManager.connect_client(cli_transport, room_code, port, room_code)
 		_slog("[NETCLI] join room=%s err='%s'" % [room_code, err])
+
+
+## --match-probe: full client flow against a live matchmaker (guest token → ticket →
+## dedicated ENet shard / P2P fallback / queue poll → reconnect token).
+func _run_match_probe() -> void:
+	await get_tree().create_timer(0.2).timeout
+	var res := await NetworkManager.request_match({"mode": "dedicated", "allow_p2p": false})
+	if res.get("ok") != true:
+		_slog("[MATCH] request_failed err=%s" % str(res.get("error", "")))
+		_slog("[MATCH] DONE")
+		get_tree().quit()
+		return
+	var ticket: Dictionary = res["ticket"]
+	_slog("[MATCH] ticket mode=%s room=%s ip=%s port=%s cap=%s ttl=%s" % [
+		str(ticket.get("mode", "")), str(ticket.get("room", "")), str(ticket.get("shard_ip", "")),
+		str(ticket.get("shard_port", 0)), str(ticket.get("capacity", 0)), str(ticket.get("ttl", 0))])
+	var err := await NetworkManager.connect_with_ticket(ticket)
+	_slog("[MATCH] connect err='%s' online=%s transport=%s" % [str(err), str(NetworkManager.is_online), NetworkManager.transport])
+	if str(err) == "":
+		_start_game()
+	await get_tree().create_timer(0.5).timeout
+	_slog("[MATCH] roster=%s" % str(NetworkManager.get_roster()))
+	NetworkManager._mm_guest_token = ""
+	var rec := await NetworkManager.request_match({"reconnect_token": str(ticket.get("reconnect_token", ""))})
+	var rec_ok: bool = (rec.get("ok") == true) and (str(rec.get("ticket", {}).get("room", "")) == str(ticket.get("room", "")))
+	_slog("[MATCH] reconnect=%s same_room=%s" % [str(rec.get("ok") == true), str(rec_ok)])
+	await NetworkManager.cancel_match()
+	_slog("[MATCH] DONE")
+	get_tree().quit()
 
 
 func _run_visual_test_sequence() -> void:

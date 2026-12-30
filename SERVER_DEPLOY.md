@@ -70,3 +70,26 @@ Clients can point at a specific relay host with `MATCH_RELAY_URL=wss://relay.exa
 # local smoke on the server
 ./Build/CharOfLead_Server_ARM64 --server --port=7777 --bots=32
 ```
+
+## 6. Step 7 load numbers and shard count
+
+Measured on a 12-logical-core Windows x64 host (single dedicated ENet shard,
+Godot 4.7.2 headless), sampled over 10 s steady state with a counting UDP relay
+in front of real ENet clients:
+
+| Scenario | Server CPU | RAM | Wire bandwidth (measured) |
+| --- | --- | --- | --- |
+| 32 AI bots, 0 network clients | 13.8% of one core (1.1% of 12 cores) | 160.8 MB working set / 101 MB private, 20 threads | only ENet keepalive (no clients) |
+| 28 AI bots + 4 real ENet clients = 32 players | 14.3% of one core (1.2% of 12 cores) | 160.7 MB working set / 100.6 MB private, 18 threads | 26.10 KB/s down (6.52 KB/s per client), 154 B/s up (38.5 B/s per client), 345 packets/s, 210 kbps total |
+
+Binary delta snapshots run at 15 Hz, ~32 B/player plus header. A full 32-client
+shard uses ~209 KB/s (~1.67 Mbps) server egress and ~1.2 KB/s client input;
+CPU is dominated by AI ticks (~0.44% of one core per active bot).
+
+**Recommended shard count: 6–8 dedicated shards × 32 players = 192–256 concurrent
+authoritative players**, plus unlimited 2P WebSocket/P2P rooms as overflow.
+The Cloudflare matchmaker Durable Object allows up to 64 registered shards
+(45 s heartbeat TTL) and assigns the least-loaded healthy shard. Four to eight
+Oracle Always Free ARM VMs (2 OCPU / 12 GB each) can host 1–2 shards each;
+start with 6 shards (192 CCU) and register extra shards as demand grows.
+

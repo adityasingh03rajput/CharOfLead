@@ -707,6 +707,32 @@ func get_room_code() -> String:
 	return generate_random_room_code()
 
 
+func get_share_display() -> String:
+	if is_enet():
+		return "%s:%d" % [get_local_ip(), int(server_port)]
+	return "Room %s" % get_room_code()
+
+
+func get_share_link() -> String:
+	if is_enet():
+		return "diwall://join?host=%s:%d" % [get_local_ip(), int(server_port)]
+	return "diwall://join?room=%s" % get_room_code()
+
+
+static func parse_join_target(raw: String) -> String:
+	var s := raw.strip_edges()
+	if s.begins_with("diwall://"):
+		var q_idx := s.find("?")
+		if q_idx >= 0:
+			var query := s.substr(q_idx + 1)
+			for part in query.split("&"):
+				if part.begins_with("room="):
+					return part.substr(5).strip_edges()
+				if part.begins_with("host="):
+					return part.substr(5).strip_edges()
+	return s
+
+
 # ── Room Code Encoding / Decoding (unchanged) ─────────────────────────────────
 
 static func ip_to_code(ip: String) -> String:
@@ -870,6 +896,16 @@ func _rpc_client_ready() -> void:
 		client_ready_for_sync.emit(remote_peer_id)
 		for peer_id in multiplayer.get_peers():
 			rpc_id(int(peer_id), "_rpc_start_match")
+
+
+func broadcast_start_match() -> void:
+	if not is_online or not is_host:
+		return
+	is_game_started = true
+	if multiplayer and multiplayer.has_multiplayer_peer():
+		for peer_id in multiplayer.get_peers():
+			rpc_id(int(peer_id), "_rpc_start_match")
+	send_to_clients("start_match", {})
 
 
 @rpc("any_peer", "call_remote", "reliable")

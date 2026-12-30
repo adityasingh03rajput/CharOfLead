@@ -53,6 +53,19 @@ var _join_timeout:     Timer
 var _join_target:      String = ""
 var _anim_time:        float = 0.0
 
+# ── Free Fire-style Pre-Match Custom Room Lobby ──
+var _nav_panel:        PanelContainer
+var _room_panel:       PanelContainer
+var _room_title_lbl:   Label
+var _room_link_lbl:    Label
+var _room_copy_btn:    Button
+var _room_count_lbl:   Label
+var _room_red_vbox:    VBoxContainer
+var _room_blu_vbox:    VBoxContainer
+var _room_start_btn:   Button
+var _room_wait_lbl:    Label
+var _in_room_lobby:    bool = false
+
 
 func _ready() -> void:
 	layer = 100
@@ -124,6 +137,7 @@ func _build_ui() -> void:
 
 	# 3. Left-Aligned Vertical Navigation Menu Panel (God of War Ragnarok Style)
 	var nav_panel := PanelContainer.new()
+	_nav_panel = nav_panel
 	nav_panel.position = Vector2(56, 128)
 	nav_panel.custom_minimum_size = Vector2(440, 0)
 
@@ -279,19 +293,30 @@ func _build_ui() -> void:
 		)
 
 	var room_code := NetworkManager.get_room_code() if NetworkManager else "1050"
+	var code_row := HBoxContainer.new()
+	code_row.add_theme_constant_override("separation", 6)
+	_host_container.add_child(code_row)
 	_host_code_lbl = Label.new()
-	_host_code_lbl.text = "ROOM CODE: %s" % room_code
-	_host_code_lbl.add_theme_font_size_override("font_size", 15)
+	_host_code_lbl.text = "ROOM: %s  (diwall://join?room=%s)" % [room_code, room_code]
+	_host_code_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_host_code_lbl.add_theme_font_size_override("font_size", 13)
 	_host_code_lbl.add_theme_color_override("font_color", COLORS["highlight"])
-	_host_container.add_child(_host_code_lbl)
+	code_row.add_child(_host_code_lbl)
+	var copy_room_btn := _make_gow_toggle_btn("Copy Link", COLORS["accent_net"], Vector2(96, 32))
+	copy_room_btn.pressed.connect(func():
+		var link := "diwall://join?room=%s" % room_code
+		DisplayServer.clipboard_set(link)
+		_set_status("Copied online link: %s" % link)
+	)
+	code_row.add_child(copy_room_btn)
 
 	# Online Join container
 	_join_container = VBoxContainer.new()
 	_join_container.add_theme_constant_override("separation", 4)
 	nav_vbox.add_child(_join_container)
-	_add_gow_section_label(_join_container, "JOIN ROOM CODE")
+	_add_gow_section_label(_join_container, "JOIN ROOM CODE OR LINK")
 	_code_edit = LineEdit.new()
-	_code_edit.placeholder_text = "Enter Room Code (e.g. 1050)"
+	_code_edit.placeholder_text = "Room Code or diwall://join?room=..."
 	_code_edit.custom_minimum_size = Vector2(260, 36)
 	_code_edit.add_theme_font_size_override("font_size", 14)
 	if NetworkManager:
@@ -336,12 +361,22 @@ func _build_ui() -> void:
 	_lan_ip_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_lan_ip_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_lan_ip_lbl.custom_minimum_size = Vector2(220, 34)
-	_lan_ip_lbl.add_theme_font_size_override("font_size", 12)
+	_lan_ip_lbl.add_theme_font_size_override("font_size", 11)
 	_lan_ip_lbl.add_theme_color_override("font_color", COLORS["highlight"])
 	lan_row.add_child(_lan_ip_lbl)
-	var copy_btn := _make_gow_toggle_btn("Copy IP", COLORS["accent_net"], Vector2(92, 34))
+	_local_port_edit.text_changed.connect(func(_t: String):
+		if _lan_ip_lbl:
+			_lan_ip_lbl.text = _lan_addresses_text()
+	)
+	var copy_btn := _make_gow_toggle_btn("Copy Link", COLORS["accent_net"], Vector2(96, 34))
+	copy_btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	copy_btn.pressed.connect(_on_copy_ip_pressed)
 	lan_row.add_child(copy_btn)
+	var lan_hint := Label.new()
+	lan_hint.text = "Same Wi-Fi/LAN only · Use 'Host Online' for internet friends"
+	lan_hint.add_theme_font_size_override("font_size", 10)
+	lan_hint.add_theme_color_override("font_color", COLORS["sub"])
+	_local_host_container.add_child(lan_hint)
 
 	var local_host_btn := _make_gow_toggle_btn("▶ HOST LOCAL MATCH", Color(0.25, 0.9, 0.75), Vector2(408, 36))
 	local_host_btn.pressed.connect(_on_local_host_pressed)
@@ -633,20 +668,28 @@ func _on_start_pressed() -> void:
 			var role: int = _host_chosen_role
 			if role == 0: role = 1 if (randf() < 0.5) else 2
 			NetworkManager.set_local_pid(role)
-			if _status_lbl: _status_lbl.text = "HOSTING ROOM... WAITING FOR CLIENT TO JOIN"
+			_set_status("Starting online room...")
 			await NetworkManager.fetch_relay_token()
-			NetworkManager.start_host()
-			play_requested.emit()
+			var err := NetworkManager.start_host(role)
+			if err != "":
+				_set_status("Host failed: " + err, true)
+				return
+			_enter_room_lobby(true)
 		4: # Join Online
 			GameManager.ai_mode = false
 			NetworkManager.is_online = true
-			var code := _code_edit.text.strip_edges() if _code_edit else ""
+			var raw_code := _code_edit.text.strip_edges() if _code_edit else ""
+			var code := NetworkManager.parse_join_target(raw_code)
 			if code == "": code = "1050"
-			if _status_lbl: _status_lbl.text = "JOINING ROOM CODE '%s'..." % code
+			_set_status("Joining room '%s'..." % code)
 			NetworkManager.save_last_code(code)
 			await NetworkManager.fetch_relay_token()
-			NetworkManager.start_client(code)
-			play_requested.emit()
+			_hook_room_client_signals()
+			var err := NetworkManager.start_client(code)
+			if err != "":
+				_set_status("Join failed: " + err, true)
+				return
+			_enter_room_lobby(false)
 		5: # Host Local Match
 			_on_local_host_pressed()
 		6: # Join Local IP
@@ -656,12 +699,10 @@ func _on_start_pressed() -> void:
 # ── Local-hosted ENet UI ───────────────────────────────────────────────────────
 func _lan_addresses_text() -> String:
 	var addrs := NetworkManager.get_private_lan_addresses() if NetworkManager else []
-	if addrs.is_empty():
-		return "LAN IP: none detected (use 127.0.0.1 on this PC)"
-	var psa := PackedStringArray()
-	for a in addrs:
-		psa.append(str(a))
-	return "LAN IP: " + ", ".join(psa)
+	var port_str := _local_port_edit.text.strip_edges() if _local_port_edit else "7788"
+	if port_str == "": port_str = "7788"
+	var primary := str(addrs[0]) if not addrs.is_empty() else "127.0.0.1"
+	return "Invite: diwall://join?host=%s:%s" % [primary, port_str]
 
 
 func _set_status(msg: String, is_error: bool = false) -> void:
@@ -674,15 +715,15 @@ func _set_status(msg: String, is_error: bool = false) -> void:
 
 func _on_copy_ip_pressed() -> void:
 	var addrs := NetworkManager.get_private_lan_addresses() if NetworkManager else []
-	if addrs.is_empty():
-		_set_status("No private LAN IPv4 address detected.", true)
-		return
-	DisplayServer.clipboard_set(str(addrs[0]))
-	_set_status("Copied %s to clipboard." % str(addrs[0]))
+	var port_str := _local_port_edit.text.strip_edges() if _local_port_edit else "7788"
+	var host_ip := str(addrs[0]) if not addrs.is_empty() else "127.0.0.1"
+	var link := "diwall://join?host=%s:%s" % [host_ip, port_str]
+	DisplayServer.clipboard_set(link)
+	_set_status("Copied %s to clipboard." % link)
 
 
 func _parse_local_target(raw: String) -> Dictionary:
-	var txt := raw.strip_edges()
+	var txt := NetworkManager.parse_join_target(raw) if NetworkManager else raw.strip_edges()
 	if txt == "":
 		txt = "127.0.0.1:7788"
 	var host := txt
@@ -719,7 +760,7 @@ func _on_local_host_pressed() -> void:
 		return
 	NetworkManager.set_local_bots(bots)
 	_set_status("Hosting port %d | %s | Players: %d" % [port, _lan_addresses_text(), NetworkManager.get_roster().size()])
-	play_requested.emit()
+	_enter_room_lobby(true)
 
 
 func _on_local_join_pressed() -> void:
@@ -734,10 +775,7 @@ func _on_local_join_pressed() -> void:
 	var port := int(parsed["port"])
 	_join_target = "%s:%d" % [host, port]
 	_set_status("Connecting to %s..." % _join_target)
-	if not NetworkManager.connection_failed.is_connected(_on_local_connection_failed):
-		NetworkManager.connection_failed.connect(_on_local_connection_failed)
-	if not NetworkManager.connected.is_connected(_on_local_connected):
-		NetworkManager.connected.connect(_on_local_connected)
+	_hook_room_client_signals()
 	NetworkManager.last_local_error = ""
 	var err := NetworkManager.connect_client("enet", host, port)
 	if err != "":
@@ -751,13 +789,15 @@ func _on_local_join_pressed() -> void:
 	_join_timeout.timeout.connect(_on_local_join_timeout)
 	add_child(_join_timeout)
 	_join_timeout.start()
-	play_requested.emit()
+	_enter_room_lobby(false)
 
 
 func _on_local_connection_failed() -> void:
 	if is_instance_valid(_join_timeout):
 		_join_timeout.stop()
-	var msg := "Host %s unreachable. Check IP, port, and local firewall." % _join_target
+	if _in_room_lobby:
+		_leave_room_lobby()
+	var msg := "Host %s unreachable or closed the room." % _join_target if _join_target != "" else "Connection failed or host closed the room."
 	NetworkManager.last_local_error = msg
 	_set_status(msg, true)
 
@@ -767,6 +807,338 @@ func _on_local_connected() -> void:
 		_join_timeout.stop()
 	if _selected_mode == 6:
 		_set_status("Connected to %s." % _join_target)
+	if _in_room_lobby:
+		_refresh_room_lobby()
+
+
+# ====================================================================
+# FREE FIRE-STYLE CUSTOM ROOM LOBBY
+# ====================================================================
+func _hook_room_client_signals() -> void:
+	if not NetworkManager:
+		return
+	if not NetworkManager.connection_failed.is_connected(_on_local_connection_failed):
+		NetworkManager.connection_failed.connect(_on_local_connection_failed)
+	if not NetworkManager.connected.is_connected(_on_local_connected):
+		NetworkManager.connected.connect(_on_local_connected)
+	if not NetworkManager.peer_disconnected.is_connected(_on_room_host_disconnected):
+		NetworkManager.peer_disconnected.connect(_on_room_host_disconnected)
+	if not NetworkManager.match_start_received.is_connected(_on_room_match_start_received):
+		NetworkManager.match_start_received.connect(_on_room_match_start_received)
+	if not NetworkManager.is_registered_netbus_handler("start_match"):
+		NetworkManager.register_handler("start_match", func(_t: String, _p: Dictionary, _s: int, _e: Dictionary):
+			_on_room_match_start_received()
+		)
+
+
+func _build_room_lobby() -> void:
+	_room_panel = PanelContainer.new()
+	_room_panel.name = "CustomRoomLobby"
+	_room_panel.set_anchors_preset(Control.PRESET_CENTER)
+	_room_panel.offset_left = -410
+	_room_panel.offset_top = -270
+	_room_panel.offset_right = 410
+	_room_panel.offset_bottom = 270
+
+	var ps := StyleBoxFlat.new()
+	ps.bg_color = Color(0.03, 0.05, 0.10, 0.94)
+	ps.border_width_left = 2; ps.border_width_right = 2
+	ps.border_width_top = 2; ps.border_width_bottom = 2
+	ps.border_color = Color(1.0, 0.78, 0.22, 0.75)
+	ps.corner_radius_top_left = 14; ps.corner_radius_top_right = 14
+	ps.corner_radius_bottom_left = 14; ps.corner_radius_bottom_right = 14
+	_room_panel.add_theme_stylebox_override("panel", ps)
+	add_child(_room_panel)
+
+	var margin := MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 22)
+	margin.add_theme_constant_override("margin_top", 18)
+	margin.add_theme_constant_override("margin_right", 22)
+	margin.add_theme_constant_override("margin_bottom", 18)
+	_room_panel.add_child(margin)
+
+	var root := VBoxContainer.new()
+	root.add_theme_constant_override("separation", 14)
+	margin.add_child(root)
+
+	# Header Row: Title + Player Count
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 12)
+	root.add_child(hdr)
+
+	_room_title_lbl = Label.new()
+	_room_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_room_title_lbl.add_theme_font_size_override("font_size", 22)
+	_room_title_lbl.add_theme_color_override("font_color", COLORS["highlight"])
+	hdr.add_child(_room_title_lbl)
+
+	_room_count_lbl = Label.new()
+	_room_count_lbl.add_theme_font_size_override("font_size", 15)
+	_room_count_lbl.add_theme_color_override("font_color", COLORS["accent_net"])
+	hdr.add_child(_room_count_lbl)
+
+	# Invite Link Bar
+	var link_panel := PanelContainer.new()
+	var lps := StyleBoxFlat.new()
+	lps.bg_color = Color(0.06, 0.09, 0.16, 0.9)
+	lps.border_width_left = 1; lps.border_width_right = 1
+	lps.border_width_top = 1; lps.border_width_bottom = 1
+	lps.border_color = Color(0.25, 0.72, 0.95, 0.45)
+	lps.corner_radius_top_left = 8; lps.corner_radius_top_right = 8
+	lps.corner_radius_bottom_left = 8; lps.corner_radius_bottom_right = 8
+	link_panel.add_theme_stylebox_override("panel", lps)
+	root.add_child(link_panel)
+
+	var lm := MarginContainer.new()
+	lm.add_theme_constant_override("margin_left", 12)
+	lm.add_theme_constant_override("margin_top", 8)
+	lm.add_theme_constant_override("margin_right", 12)
+	lm.add_theme_constant_override("margin_bottom", 8)
+	link_panel.add_child(lm)
+
+	var link_row := HBoxContainer.new()
+	link_row.add_theme_constant_override("separation", 10)
+	lm.add_child(link_row)
+
+	_room_link_lbl = Label.new()
+	_room_link_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_room_link_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_room_link_lbl.add_theme_font_size_override("font_size", 13)
+	_room_link_lbl.add_theme_color_override("font_color", COLORS["txt"])
+	link_row.add_child(_room_link_lbl)
+
+	_room_copy_btn = _make_gow_toggle_btn("📋 COPY INVITE LINK", COLORS["accent_net"], Vector2(156, 34))
+	_room_copy_btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_room_copy_btn.pressed.connect(func():
+		if NetworkManager:
+			DisplayServer.clipboard_set(NetworkManager.get_share_link())
+			_room_copy_btn.text = "✓ COPIED!"
+			get_tree().create_timer(1.5).timeout.connect(func():
+				if is_instance_valid(_room_copy_btn):
+					_room_copy_btn.text = "📋 COPY INVITE LINK"
+			)
+	)
+	link_row.add_child(_room_copy_btn)
+
+	# 2-Team Roster Columns (Free Fire VS Room Style)
+	var teams_row := HBoxContainer.new()
+	teams_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	teams_row.add_theme_constant_override("separation", 14)
+	root.add_child(teams_row)
+
+	var red_col := VBoxContainer.new()
+	red_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	red_col.add_theme_constant_override("separation", 8)
+	teams_row.add_child(red_col)
+	var red_hdr := Label.new()
+	red_hdr.text = "🔴 TEAM RED (SOLDIER)"
+	red_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	red_hdr.add_theme_font_size_override("font_size", 14)
+	red_hdr.add_theme_color_override("font_color", COLORS["accent_red"])
+	red_col.add_child(red_hdr)
+	var red_scroll := ScrollContainer.new()
+	red_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	red_col.add_child(red_scroll)
+	_room_red_vbox = VBoxContainer.new()
+	_room_red_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_room_red_vbox.add_theme_constant_override("separation", 6)
+	red_scroll.add_child(_room_red_vbox)
+
+	var vs_lbl := Label.new()
+	vs_lbl.text = "VS"
+	vs_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	vs_lbl.add_theme_font_size_override("font_size", 24)
+	vs_lbl.add_theme_color_override("font_color", COLORS["highlight"])
+	teams_row.add_child(vs_lbl)
+
+	var blu_col := VBoxContainer.new()
+	blu_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	blu_col.add_theme_constant_override("separation", 8)
+	teams_row.add_child(blu_col)
+	var blu_hdr := Label.new()
+	blu_hdr.text = "🔵 TEAM BLUE (ASSASSIN)"
+	blu_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	blu_hdr.add_theme_font_size_override("font_size", 14)
+	blu_hdr.add_theme_color_override("font_color", COLORS["accent_blu"])
+	blu_col.add_child(blu_hdr)
+	var blu_scroll := ScrollContainer.new()
+	blu_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	blu_col.add_child(blu_scroll)
+	_room_blu_vbox = VBoxContainer.new()
+	_room_blu_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_room_blu_vbox.add_theme_constant_override("separation", 6)
+	blu_scroll.add_child(_room_blu_vbox)
+
+	# Bottom Footer: Leave + Start Match
+	var footer := HBoxContainer.new()
+	footer.add_theme_constant_override("separation", 12)
+	root.add_child(footer)
+
+	var leave_btn := _make_gow_toggle_btn("✕ LEAVE ROOM", COLORS["accent_red"], Vector2(150, 44))
+	leave_btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	leave_btn.pressed.connect(_leave_room_lobby)
+	footer.add_child(leave_btn)
+
+	_room_wait_lbl = Label.new()
+	_room_wait_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_room_wait_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_room_wait_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_room_wait_lbl.add_theme_font_size_override("font_size", 14)
+	_room_wait_lbl.add_theme_color_override("font_color", COLORS["sub"])
+	footer.add_child(_room_wait_lbl)
+
+	_room_start_btn = _make_gow_start_btn("▶  START MATCH")
+	_room_start_btn.custom_minimum_size = Vector2(230, 44)
+	_room_start_btn.pressed.connect(_on_room_start_pressed)
+	footer.add_child(_room_start_btn)
+
+
+func _enter_room_lobby(as_host: bool) -> void:
+	if _room_panel == null:
+		_build_room_lobby()
+	_in_room_lobby = true
+	if _nav_panel:
+		_nav_panel.visible = false
+	_room_panel.visible = true
+	if NetworkManager and not NetworkManager.roster_changed.is_connected(_on_room_roster_changed):
+		NetworkManager.roster_changed.connect(_on_room_roster_changed)
+	if _room_start_btn:
+		_room_start_btn.visible = as_host
+	_refresh_room_lobby()
+
+
+func _leave_room_lobby() -> void:
+	_in_room_lobby = false
+	if is_instance_valid(_join_timeout):
+		_join_timeout.stop()
+	if NetworkManager:
+		NetworkManager.stop()
+	if _room_panel:
+		_room_panel.visible = false
+	if _nav_panel:
+		_nav_panel.visible = true
+
+
+func _on_room_roster_changed(_roster: Array) -> void:
+	if _in_room_lobby:
+		_refresh_room_lobby()
+
+
+func _on_room_host_disconnected() -> void:
+	if _in_room_lobby and not NetworkManager.is_host:
+		_leave_room_lobby()
+		_set_status("Host closed the room.", true)
+
+
+func _on_room_match_start_received() -> void:
+	if _in_room_lobby:
+		_in_room_lobby = false
+		if _room_panel:
+			_room_panel.visible = false
+		play_requested.emit()
+
+
+func _on_room_start_pressed() -> void:
+	if not NetworkManager or not NetworkManager.is_host:
+		return
+	_in_room_lobby = false
+	if _room_panel:
+		_room_panel.visible = false
+	NetworkManager.broadcast_start_match()
+	play_requested.emit()
+
+
+func _make_room_slot_card(title: String, badge: String, accent: Color, filled: bool) -> PanelContainer:
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(0, 48)
+	var s := StyleBoxFlat.new()
+	s.bg_color = accent.darkened(0.68) if filled else Color(0.05, 0.07, 0.12, 0.55)
+	s.border_width_left = 3 if filled else 1
+	s.border_width_right = 1; s.border_width_top = 1; s.border_width_bottom = 1
+	s.border_color = accent if filled else Color(accent.r, accent.g, accent.b, 0.25)
+	s.corner_radius_top_left = 8; s.corner_radius_top_right = 8
+	s.corner_radius_bottom_left = 8; s.corner_radius_bottom_right = 8
+	card.add_theme_stylebox_override("panel", s)
+
+	var m := MarginContainer.new()
+	m.add_theme_constant_override("margin_left", 12)
+	m.add_theme_constant_override("margin_right", 12)
+	card.add_child(m)
+
+	var row := HBoxContainer.new()
+	m.add_child(row)
+	var t := Label.new()
+	t.text = title
+	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	t.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	t.add_theme_font_size_override("font_size", 13)
+	t.add_theme_color_override("font_color", COLORS["txt"] if filled else COLORS["sub"])
+	row.add_child(t)
+
+	var b := Label.new()
+	b.text = badge
+	b.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	b.add_theme_font_size_override("font_size", 12)
+	b.add_theme_color_override("font_color", Color(0.35, 0.95, 0.5) if filled else COLORS["sub"])
+	row.add_child(b)
+	return card
+
+
+func _refresh_room_lobby() -> void:
+	if not _room_panel or not NetworkManager:
+		return
+	var mode_tag := "LOCAL ENET ROOM" if NetworkManager.is_enet() else "ONLINE ROOM"
+	var map_name := GameManager.get_map_name() if GameManager else "CROSSFIRE"
+	_room_title_lbl.text = "CUSTOM ROOM  ·  %s  ·  %s" % [mode_tag, map_name]
+	_room_link_lbl.text = "INVITE LINK:  %s" % NetworkManager.get_share_link()
+
+	var roster := NetworkManager.get_roster()
+	var my_pid: int = int(NetworkManager.get_local_pid())
+	_room_count_lbl.text = "PLAYERS: %d" % roster.size()
+
+	for c in _room_red_vbox.get_children():
+		c.queue_free()
+	for c in _room_blu_vbox.get_children():
+		c.queue_free()
+
+	var red_count := 0
+	var blu_count := 0
+	for entry in roster:
+		var pid := int(entry.get("pid", 0))
+		var is_bot := bool(entry.get("bot", false))
+		var is_me := (pid == my_pid and not is_bot)
+		var role_name := "IRON MAN" if (pid % 2 == 1) else "ANT-MAN / BLUE"
+		var tags: Array[String] = []
+		if pid == 1 and NetworkManager.is_host and is_me:
+			tags.append("HOST")
+		if is_me:
+			tags.append("YOU")
+		if is_bot:
+			tags.append("BOT")
+		var suffix := " (" + ", ".join(tags) + ")" if not tags.is_empty() else ""
+		var label_txt := "P%d · %s%s" % [pid, role_name, suffix]
+		var card := _make_room_slot_card(label_txt, "● READY", COLORS["accent_red"] if (pid % 2 == 1) else COLORS["accent_blu"], true)
+		if pid % 2 == 1:
+			_room_red_vbox.add_child(card)
+			red_count += 1
+		else:
+			_room_blu_vbox.add_child(card)
+			blu_count += 1
+
+	if red_count == 0:
+		_room_red_vbox.add_child(_make_room_slot_card("Waiting for Red player...", "EMPTY", COLORS["accent_red"], false))
+	if blu_count == 0:
+		_room_blu_vbox.add_child(_make_room_slot_card("Waiting for Blue opponent...", "EMPTY", COLORS["accent_blu"], false))
+
+	if NetworkManager.is_host:
+		if roster.size() >= 2:
+			_room_wait_lbl.text = "Opponent joined! Ready to start."
+			_room_start_btn.text = "▶  START MATCH"
+		else:
+			_room_wait_lbl.text = "Share the invite link so your friend can join."
+			_room_start_btn.text = "▶  START (SOLO / WAIT)"
+	else:
+		_room_wait_lbl.text = "⏳ Connected! Waiting for host to start..." if not roster.is_empty() else "⏳ Connecting to room..."
 
 
 func _on_local_join_timeout() -> void:

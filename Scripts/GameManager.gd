@@ -23,6 +23,7 @@ signal bomb_spawned(spawn_pos: Vector3, vel: Vector3, ang: Vector3, pid: int)
 signal bomb_exploded(bomb_node: Node)
 signal round_state_changed(state: String)
 signal scores_changed(scores: Dictionary)
+signal countdown_changed(seconds_left: int)
 signal custom_map_changed
 signal controls_changed
 
@@ -59,6 +60,8 @@ func _rpc_sync_spawn_bomb(spawn_pos: Vector3, vel: Vector3, ang: Vector3, pid: i
 
 var is_3d_mode: bool = true
 var round_state: String = ROUND_LOBBY
+var countdown_seconds: float = 0.0
+var _last_countdown_int: int = -1
 
 # Stubs consumed by MainMenu.gd; online PvP ignores ai_mode entirely.
 var ai_mode:       bool = false
@@ -550,6 +553,34 @@ func get_winner_id() -> int:
 	return best
 
 
+func _process(delta: float) -> void:
+	if round_state == ROUND_COUNTDOWN:
+		var nm = get_node_or_null("/root/NetworkManager")
+		if nm and nm.is_online and not nm.is_server_authority():
+			return
+		countdown_seconds = maxf(countdown_seconds - delta, 0.0)
+		var sec_int := int(ceil(countdown_seconds))
+		if sec_int != _last_countdown_int:
+			_last_countdown_int = sec_int
+			countdown_changed.emit(sec_int)
+			_broadcast_round_state()
+		if countdown_seconds <= 0.0:
+			_last_countdown_int = 0
+			set_round_state(ROUND_PLAYING)
+
+
+func start_pre_game_countdown(duration: float = 3.0) -> void:
+	var nm = get_node_or_null("/root/NetworkManager")
+	if nm and nm.is_online and not nm.is_server_authority():
+		return
+	countdown_seconds = maxf(duration, 0.5)
+	_last_countdown_int = int(ceil(countdown_seconds))
+	round_state = ROUND_COUNTDOWN
+	round_state_changed.emit(ROUND_COUNTDOWN)
+	countdown_changed.emit(_last_countdown_int)
+	_broadcast_round_state()
+
+
 func set_round_state(state: String, broadcast: bool = true) -> void:
 	if round_state == state:
 		return
@@ -563,6 +594,7 @@ func get_round_snapshot() -> Dictionary:
 	return {
 		"t": "round_state",
 		"state": round_state,
+		"countdown": int(ceil(countdown_seconds)) if round_state == ROUND_COUNTDOWN else 0,
 		"is_3d": is_3d_mode,
 		"health": _health.duplicate(),
 		"scores": _scores.duplicate(),
@@ -612,6 +644,12 @@ func apply_round_snapshot(snap: Dictionary) -> void:
 	if round_state != new_state:
 		round_state = new_state
 		round_state_changed.emit(new_state)
+	if snap.has("countdown") and new_state == ROUND_COUNTDOWN:
+		var cd := int(snap.get("countdown", 0))
+		if cd != _last_countdown_int:
+			_last_countdown_int = cd
+			countdown_seconds = float(cd)
+			countdown_changed.emit(cd)
 	_is_over = new_over
 	var winner := int(snap.get("winner", -1))
 	if _is_over and winner > 0 and winner != _last_winner:
@@ -779,7 +817,7 @@ func _on_netbus_damage(_t: String, payload: Dictionary, sender_peer: int, env: D
 
 
 func _apply_damage_authoritative(target_pid: int, amount: float, source_pid: int, weapon: String, from_pos: Vector3) -> void:
-	if _is_over or round_state == ROUND_ENDED or not _health.has(target_pid):
+	if _is_over or round_state == ROUND_ENDED or round_state == ROUND_COUNTDOWN or round_state == ROUND_LOBBY or not _health.has(target_pid):
 		return
 	if is_3d_mode and weapon != "zone":
 		var grp := "p%d_body_3d" % target_pid

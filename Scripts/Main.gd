@@ -1915,7 +1915,10 @@ func _start_game() -> void:
 			NetworkManager.register_handler("bomb_explode", _on_netbus_bomb_explode)
 		if NetworkManager.is_server_authority():
 			NetworkManager.is_game_started = true
-			GameManager.set_round_state(GameManager.ROUND_PLAYING)
+			if NetworkManager.get_roster().size() >= 2 or GameManager.bot_pids.size() > 0:
+				GameManager.start_pre_game_countdown(3.0)
+			else:
+				GameManager.set_round_state(GameManager.ROUND_LOBBY)
 			if not NetworkManager.is_registered_netbus_handler("client_quit"):
 				NetworkManager.register_handler("client_quit", _on_netbus_client_quit)
 		_setup_network_authorities()
@@ -1926,6 +1929,8 @@ func _start_game() -> void:
 			NetworkManager.peer_left.connect(_on_peer_left)
 		if NetworkManager.is_host and not NetworkManager.client_ready_for_sync.is_connected(_on_client_ready_for_sync):
 			NetworkManager.client_ready_for_sync.connect(_on_client_ready_for_sync)
+	else:
+		GameManager.start_pre_game_countdown(3.0)
 
 
 func _on_match_restarted() -> void:
@@ -1936,8 +1941,13 @@ func _on_match_restarted() -> void:
 		for w in _alive_gloo_walls():
 			w.call("shatter")
 		NetworkManager.send_to_clients("gloo_state", {"walls": []})
-		GameManager.set_round_state(GameManager.ROUND_PLAYING)
+		if NetworkManager.get_roster().size() >= 2 or GameManager.bot_pids.size() > 0:
+			GameManager.start_pre_game_countdown(3.0)
+		else:
+			GameManager.set_round_state(GameManager.ROUND_LOBBY)
 		GameManager._broadcast_round_state()
+	elif not NetworkManager.is_online:
+		GameManager.start_pre_game_countdown(3.0)
 	for pid in _spawned_3d.keys():
 		var b = _spawned_3d[pid]
 		if b and b.has_method("reset_state"):
@@ -2717,7 +2727,10 @@ func _on_roster_changed_server() -> void:
 	_sync_roster_bodies()
 	if GameManager.ai_mode or GameManager.bot_pids.size() > 0:
 		_setup_ai()
-	GameManager._broadcast_round_state()
+	if GameManager.round_state == GameManager.ROUND_LOBBY and (NetworkManager.get_roster().size() >= 2 or GameManager.bot_pids.size() > 0):
+		GameManager.start_pre_game_countdown(3.0)
+	else:
+		GameManager._broadcast_round_state()
 
 
 func _on_netbus_client_quit(_t: String, _payload: Dictionary, sender_peer: int, _env: Dictionary) -> void:

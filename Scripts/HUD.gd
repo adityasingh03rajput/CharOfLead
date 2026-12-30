@@ -30,8 +30,13 @@ var _scoreboard_rows: Dictionary = {}   # pid -> Label
 var _scoreboard_pids: Array = []
 var _scoreboard_t: float = 0.0
 
-# ── Local-server lobby / waiting status ──
+# ── Online / Local lobby link & countdown ──
+var _lobby_box: HBoxContainer
 var _lobby_lbl: Label
+var _copy_link_btn: Button
+var _copy_feedback_t: float = 0.0
+var _countdown_lbl: Label
+var _countdown_fight_t: float = 0.0
 
 # ── Key-help overlay ──
 var _help_panel: PanelContainer
@@ -50,7 +55,9 @@ func _ready() -> void:
 	GameManager.damage_dealt.connect(_on_damage_dealt)
 	GameManager.weapon_changed.connect(_on_weapon_changed)
 	GameManager.scores_changed.connect(_refresh_scoreboard)
-	GameManager.round_state_changed.connect(_refresh_scoreboard)
+	GameManager.round_state_changed.connect(_on_round_state_changed)
+	if GameManager.has_signal("countdown_changed"):
+		GameManager.countdown_changed.connect(_on_countdown_changed)
 	if NetworkManager and NetworkManager.has_signal("roster_changed"):
 		NetworkManager.roster_changed.connect(_refresh_scoreboard)
 
@@ -88,6 +95,17 @@ func _process_prof(delta: float) -> void:
 		if _hit_t <= 0.0:
 			hitmarker.visible = false
 
+	if _copy_feedback_t > 0.0:
+		_copy_feedback_t = maxf(_copy_feedback_t - delta, 0.0)
+		if _copy_feedback_t <= 0.0 and _copy_link_btn:
+			_copy_link_btn.text = "Copy Link"
+
+	if _countdown_fight_t > 0.0 and _countdown_lbl:
+		_countdown_fight_t = maxf(_countdown_fight_t - delta, 0.0)
+		_countdown_lbl.modulate.a = clampf(_countdown_fight_t / 0.35, 0.0, 1.0)
+		if _countdown_fight_t <= 0.0:
+			_countdown_lbl.visible = false
+
 	if _weapon_pop_t > 0.0 and weapon_popup:
 		_weapon_pop_t -= delta
 		if _weapon_pop_t <= 0.4:
@@ -101,6 +119,13 @@ func _process_prof(delta: float) -> void:
 			_scoreboard_t = 0.25
 			_refresh_scoreboard()
 			_refresh_lobby_status()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		if (event as InputEventKey).keycode == KEY_F6 and NetworkManager and NetworkManager.is_online:
+			_copy_host_link()
+			get_viewport().set_input_as_handled()
 
 
 func _on_weapon_changed(_player_id: int, weapon_name: String) -> void:
@@ -215,21 +240,94 @@ func _refresh_scoreboard(_arg = null) -> void:
 		(row as Label).add_theme_color_override("font_color", col)
 
 
-## "Players: X | Port: 7788 | Waiting/Ready..." for local hosted / listen server matches.
+## Lobby link + status bar for BOTH Online and Local hosted matches.
 func _build_lobby_status() -> void:
+	_lobby_box = HBoxContainer.new()
+	_lobby_box.name = "LobbyStatusBox"
+	_lobby_box.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_lobby_box.offset_left = -280
+	_lobby_box.offset_top = 54
+	_lobby_box.offset_right = 280
+	_lobby_box.offset_bottom = 88
+	_lobby_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	_lobby_box.add_theme_constant_override("separation", 8)
+	add_child(_lobby_box)
+
 	_lobby_lbl = Label.new()
 	_lobby_lbl.name = "LobbyStatus"
-	_lobby_lbl.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_lobby_lbl.offset_left = -195
-	_lobby_lbl.offset_top = 54
-	_lobby_lbl.offset_right = 195
-	_lobby_lbl.offset_bottom = 88
 	_lobby_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_lobby_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_lobby_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_lobby_lbl.add_theme_font_size_override("font_size", 13)
 	_lbl_style_lobby(_lobby_lbl)
-	add_child(_lobby_lbl)
+	_lobby_box.add_child(_lobby_lbl)
+
+	_copy_link_btn = Button.new()
+	_copy_link_btn.name = "CopyHostLinkBtn"
+	_copy_link_btn.text = "Copy Link"
+	_copy_link_btn.custom_minimum_size = Vector2(92, 30)
+	_copy_link_btn.add_theme_font_size_override("font_size", 12)
+	_copy_link_btn.pressed.connect(_copy_host_link)
+	_lobby_box.add_child(_copy_link_btn)
+
+
+func _copy_host_link() -> void:
+	if not NetworkManager or not NetworkManager.is_online:
+		return
+	var link := NetworkManager.get_share_link()
+	DisplayServer.clipboard_set(link)
+	if _copy_link_btn:
+		_copy_link_btn.text = "Copied!"
+	_copy_feedback_t = 1.6
+
+
+func _build_countdown_overlay() -> void:
+	_countdown_lbl = Label.new()
+	_countdown_lbl.name = "CountdownOverlay"
+	_countdown_lbl.set_anchors_preset(Control.PRESET_CENTER)
+	_countdown_lbl.offset_left = -240
+	_countdown_lbl.offset_top = -90
+	_countdown_lbl.offset_right = 240
+	_countdown_lbl.offset_bottom = 90
+	_countdown_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_countdown_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_countdown_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_countdown_lbl.add_theme_font_size_override("font_size", 74)
+	_countdown_lbl.add_theme_color_override("font_color", Color(1.0, 0.85, 0.25))
+	_countdown_lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.08, 0.95))
+	_countdown_lbl.add_theme_constant_override("outline_size", 8)
+	_countdown_lbl.visible = false
+	add_child(_countdown_lbl)
+
+
+func _on_round_state_changed(state: String) -> void:
+	_refresh_scoreboard()
+	_refresh_lobby_status()
+	if _countdown_lbl == null:
+		_build_countdown_overlay()
+	if state == GameManager.ROUND_COUNTDOWN:
+		var sec := maxi(int(ceil(GameManager.countdown_seconds)), 1)
+		_countdown_lbl.text = str(sec)
+		_countdown_lbl.modulate.a = 1.0
+		_countdown_lbl.visible = true
+		_countdown_fight_t = 0.0
+	elif state == GameManager.ROUND_PLAYING:
+		_countdown_lbl.text = "FIGHT!"
+		_countdown_lbl.modulate.a = 1.0
+		_countdown_lbl.visible = true
+		_countdown_fight_t = 0.7
+	else:
+		_countdown_lbl.visible = false
+
+
+func _on_countdown_changed(seconds_left: int) -> void:
+	if _countdown_lbl == null:
+		_build_countdown_overlay()
+	if GameManager.round_state == GameManager.ROUND_COUNTDOWN and seconds_left > 0:
+		_countdown_lbl.text = str(seconds_left)
+		_countdown_lbl.modulate.a = 1.0
+		_countdown_lbl.visible = true
+	_refresh_lobby_status()
 
 
 func _lbl_style_lobby(lbl: Label) -> void:
@@ -245,17 +343,22 @@ func _lbl_style_lobby(lbl: Label) -> void:
 
 
 func _refresh_lobby_status() -> void:
-	var online := NetworkManager != null and NetworkManager.is_online and NetworkManager.is_enet()
+	var online := NetworkManager != null and NetworkManager.is_online
 	if not online:
-		if _lobby_lbl:
-			_lobby_lbl.visible = false
+		if _lobby_box:
+			_lobby_box.visible = false
 		return
-	if _lobby_lbl == null:
+	if _lobby_box == null:
 		_build_lobby_status()
-	_lobby_lbl.visible = true
+	_lobby_box.visible = true
 	var count := maxi(NetworkManager.get_roster().size(), 1)
-	var ready := (GameManager.round_state == GameManager.ROUND_PLAYING) and count >= 2
-	_lobby_lbl.text = "Players: %d | Port: %d | %s" % [count, int(NetworkManager.server_port), "READY" if ready else "WAITING..."]
+	var share := NetworkManager.get_share_display()
+	var state_txt := "WAITING..."
+	if GameManager.round_state == GameManager.ROUND_COUNTDOWN:
+		state_txt = "STARTING IN %ds..." % maxi(int(ceil(GameManager.countdown_seconds)), 1)
+	elif GameManager.round_state == GameManager.ROUND_PLAYING:
+		state_txt = "READY" if count >= 2 else "LIVE"
+	_lobby_lbl.text = "Players: %d | %s | %s [F6]" % [count, share, state_txt]
 
 
 func get_lobby_status_text() -> String:

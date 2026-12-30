@@ -34,10 +34,18 @@ var _start_btn:        Button
 var _diff_container:   Control   # toggled for AI mode
 var _host_container:   Control   # toggled for Host mode
 var _join_container:   Control   # toggled for Join mode
+var _local_host_container: Control
+var _local_join_container: Control
 
 var _code_edit:        LineEdit
 var _status_lbl:       Label
 var _host_code_lbl:    Label
+var _local_port_edit:  LineEdit
+var _local_bots_edit:  LineEdit
+var _local_addr_edit:  LineEdit
+var _lan_ip_lbl:       Label
+var _join_timeout:     Timer
+var _join_target:      String = ""
 var _anim_time:        float = 0.0
 
 
@@ -46,6 +54,9 @@ func _ready() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_build_ui()
 	_update_selections()
+	if NetworkManager and NetworkManager.last_local_error != "":
+		_set_status(NetworkManager.last_local_error, true)
+		NetworkManager.last_local_error = ""
 
 
 func _process(delta: float) -> void:
@@ -151,6 +162,8 @@ func _build_ui() -> void:
 		["🔵 vs AI (Blue Assassin)", COLORS["accent_blu"]],
 		["🌐 Host Online Room",       COLORS["accent_net"]],
 		["🔗 Join Online Room",       Color(0.9, 0.5, 0.2)],
+		["🏠 Host Local Match",       Color(0.25, 0.9, 0.75)],
+		["📡 Join Local IP",          Color(0.95, 0.65, 0.2)],
 	]
 	for i in mode_defs.size():
 		var def = mode_defs[i]
@@ -248,9 +261,74 @@ func _build_ui() -> void:
 		if last_c != "": _code_edit.text = last_c
 	_join_container.add_child(_code_edit)
 
+	# Local Host container (direct ENet listen server)
+	_local_host_container = VBoxContainer.new()
+	_local_host_container.add_theme_constant_override("separation", 4)
+	nav_vbox.add_child(_local_host_container)
+	_add_gow_section_label(_local_host_container, "LOCAL HOST (DIRECT ENET)")
+	var host_row := HBoxContainer.new()
+	host_row.add_theme_constant_override("separation", 6)
+	_local_host_container.add_child(host_row)
+	var port_lbl := Label.new()
+	port_lbl.text = "PORT"
+	port_lbl.add_theme_font_size_override("font_size", 12)
+	host_row.add_child(port_lbl)
+	_local_port_edit = LineEdit.new()
+	_local_port_edit.text = "7788"
+	_local_port_edit.placeholder_text = "7788"
+	_local_port_edit.custom_minimum_size = Vector2(86, 34)
+	_local_port_edit.add_theme_font_size_override("font_size", 14)
+	host_row.add_child(_local_port_edit)
+	var bots_lbl := Label.new()
+	bots_lbl.text = "BOTS 0-8"
+	bots_lbl.add_theme_font_size_override("font_size", 12)
+	host_row.add_child(bots_lbl)
+	_local_bots_edit = LineEdit.new()
+	_local_bots_edit.text = "0"
+	_local_bots_edit.placeholder_text = "0"
+	_local_bots_edit.custom_minimum_size = Vector2(60, 34)
+	_local_bots_edit.add_theme_font_size_override("font_size", 14)
+	host_row.add_child(_local_bots_edit)
+
+	var lan_row := HBoxContainer.new()
+	lan_row.add_theme_constant_override("separation", 6)
+	_local_host_container.add_child(lan_row)
+	_lan_ip_lbl = Label.new()
+	_lan_ip_lbl.text = _lan_addresses_text()
+	_lan_ip_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_lan_ip_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_lan_ip_lbl.custom_minimum_size = Vector2(220, 34)
+	_lan_ip_lbl.add_theme_font_size_override("font_size", 12)
+	_lan_ip_lbl.add_theme_color_override("font_color", COLORS["highlight"])
+	lan_row.add_child(_lan_ip_lbl)
+	var copy_btn := _make_gow_toggle_btn("Copy IP", COLORS["accent_net"], Vector2(92, 34))
+	copy_btn.pressed.connect(_on_copy_ip_pressed)
+	lan_row.add_child(copy_btn)
+
+	var local_host_btn := _make_gow_toggle_btn("▶ HOST LOCAL MATCH", Color(0.25, 0.9, 0.75), Vector2(360, 38))
+	local_host_btn.pressed.connect(_on_local_host_pressed)
+	_local_host_container.add_child(local_host_btn)
+
+	# Local Join container (direct ENet, bypasses matchmaker/relay)
+	_local_join_container = VBoxContainer.new()
+	_local_join_container.add_theme_constant_override("separation", 4)
+	nav_vbox.add_child(_local_join_container)
+	_add_gow_section_label(_local_join_container, "JOIN LOCAL IP (NO MATCHMAKER)")
+	_local_addr_edit = LineEdit.new()
+	_local_addr_edit.text = "127.0.0.1:7788"
+	_local_addr_edit.placeholder_text = "IP:PORT (e.g. 127.0.0.1:7788)"
+	_local_addr_edit.custom_minimum_size = Vector2(360, 36)
+	_local_addr_edit.add_theme_font_size_override("font_size", 14)
+	_local_join_container.add_child(_local_addr_edit)
+	var local_join_btn := _make_gow_toggle_btn("▶ JOIN LOCAL IP", Color(0.95, 0.65, 0.2), Vector2(360, 38))
+	local_join_btn.pressed.connect(_on_local_join_pressed)
+	_local_join_container.add_child(local_join_btn)
+
 	# Status Label
 	_status_lbl = Label.new()
 	_status_lbl.text = ""
+	_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status_lbl.custom_minimum_size = Vector2(360, 0)
 	_status_lbl.add_theme_font_size_override("font_size", 13)
 	_status_lbl.add_theme_color_override("font_color", COLORS["accent_net"])
 	nav_vbox.add_child(_status_lbl)
@@ -393,11 +471,15 @@ func _update_selections() -> void:
 	var is_ai := (_selected_mode == 1 or _selected_mode == 2)
 	var is_host := (_selected_mode == 3)
 	var is_join := (_selected_mode == 4)
+	var is_local_host := (_selected_mode == 5)
+	var is_local_join := (_selected_mode == 6)
 
 	# Toggle sub-containers
 	if _diff_container: _diff_container.visible = is_ai
 	if _host_container: _host_container.visible = is_host
 	if _join_container: _join_container.visible = is_join
+	if _local_host_container: _local_host_container.visible = is_local_host
+	if _local_join_container: _local_join_container.visible = is_local_join
 
 	# Highlight mode buttons
 	var mode_colors := [
@@ -405,7 +487,9 @@ func _update_selections() -> void:
 		COLORS["accent_red"],
 		COLORS["accent_blu"],
 		COLORS["accent_net"],
-		Color(0.9, 0.5, 0.2)
+		Color(0.9, 0.5, 0.2),
+		Color(0.25, 0.9, 0.75),
+		Color(0.95, 0.65, 0.2)
 	]
 	for i in _mode_btns.size():
 		var btn := _mode_btns[i]
@@ -486,3 +570,131 @@ func _on_start_pressed() -> void:
 			await NetworkManager.fetch_relay_token()
 			NetworkManager.start_client(code)
 			play_requested.emit()
+		5: # Host Local Match
+			_on_local_host_pressed()
+		6: # Join Local IP
+			_on_local_join_pressed()
+
+
+# ── Local-hosted ENet UI ───────────────────────────────────────────────────────
+func _lan_addresses_text() -> String:
+	var addrs := NetworkManager.get_private_lan_addresses() if NetworkManager else []
+	if addrs.is_empty():
+		return "LAN IP: none detected (use 127.0.0.1 on this PC)"
+	var psa := PackedStringArray()
+	for a in addrs:
+		psa.append(str(a))
+	return "LAN IP: " + ", ".join(psa)
+
+
+func _set_status(msg: String, is_error: bool = false) -> void:
+	if not _status_lbl:
+		return
+	_status_lbl.text = msg
+	_status_lbl.add_theme_color_override("font_color",
+		Color(1.0, 0.4, 0.35) if is_error else COLORS["accent_net"])
+
+
+func _on_copy_ip_pressed() -> void:
+	var addrs := NetworkManager.get_private_lan_addresses() if NetworkManager else []
+	if addrs.is_empty():
+		_set_status("No private LAN IPv4 address detected.", true)
+		return
+	DisplayServer.clipboard_set(str(addrs[0]))
+	_set_status("Copied %s to clipboard." % str(addrs[0]))
+
+
+func _parse_local_target(raw: String) -> Dictionary:
+	var txt := raw.strip_edges()
+	if txt == "":
+		txt = "127.0.0.1:7788"
+	var host := txt
+	var port := 7788
+	if txt.contains(":"):
+		var parts := txt.rsplit(":", true, 1)
+		host = parts[0].strip_edges()
+		port = int(parts[1].strip_edges())
+	if host == "":
+		host = "127.0.0.1"
+	if port < 1 or port > 65535:
+		return {"error": "Invalid port in '%s' (use IP:PORT, 1-65535)." % txt}
+	return {"host": host, "port": port, "error": ""}
+
+
+func _on_local_host_pressed() -> void:
+	GameManager.selected_map = _selected_map
+	GameManager.ai_mode = false
+	var port_str := _local_port_edit.text.strip_edges() if _local_port_edit else "7788"
+	var port := int(port_str)
+	if port < 1 or port > 65535:
+		_set_status("Invalid port '%s' (use 1-65535)." % port_str, true)
+		return
+	var bots := clampi(int(_local_bots_edit.text.strip_edges()), 0, 8) if _local_bots_edit else 0
+	_set_status("Starting local ENet server on port %d..." % port)
+	NetworkManager.is_online = true
+	NetworkManager.set_local_pid(1)
+	var err := NetworkManager.start_server("enet", 0, port, "", true)
+	if err != "" or NetworkManager.server_port != port:
+		if err == "":
+			NetworkManager.stop()
+			err = "Port %d is busy (server could not bind)." % port
+		_set_status("Local host failed: " + err, true)
+		return
+	NetworkManager.set_local_bots(bots)
+	_set_status("Hosting port %d | %s | Players: %d" % [port, _lan_addresses_text(), NetworkManager.get_roster().size()])
+	play_requested.emit()
+
+
+func _on_local_join_pressed() -> void:
+	GameManager.selected_map = _selected_map
+	GameManager.ai_mode = false
+	var raw := _local_addr_edit.text if _local_addr_edit else "127.0.0.1:7788"
+	var parsed := _parse_local_target(raw)
+	if str(parsed.get("error", "")) != "":
+		_set_status(str(parsed["error"]), true)
+		return
+	var host := str(parsed["host"])
+	var port := int(parsed["port"])
+	_join_target = "%s:%d" % [host, port]
+	_set_status("Connecting to %s..." % _join_target)
+	if not NetworkManager.connection_failed.is_connected(_on_local_connection_failed):
+		NetworkManager.connection_failed.connect(_on_local_connection_failed)
+	if not NetworkManager.connected.is_connected(_on_local_connected):
+		NetworkManager.connected.connect(_on_local_connected)
+	NetworkManager.last_local_error = ""
+	var err := NetworkManager.connect_client("enet", host, port)
+	if err != "":
+		_set_status("Cannot connect to %s — %s" % [_join_target, err], true)
+		return
+	if is_instance_valid(_join_timeout):
+		_join_timeout.stop()
+	_join_timeout = Timer.new()
+	_join_timeout.one_shot = true
+	_join_timeout.wait_time = 5.0
+	_join_timeout.timeout.connect(_on_local_join_timeout)
+	add_child(_join_timeout)
+	_join_timeout.start()
+	play_requested.emit()
+
+
+func _on_local_connection_failed() -> void:
+	if is_instance_valid(_join_timeout):
+		_join_timeout.stop()
+	var msg := "Host %s unreachable. Check IP, port, and local firewall." % _join_target
+	NetworkManager.last_local_error = msg
+	_set_status(msg, true)
+
+
+func _on_local_connected() -> void:
+	if is_instance_valid(_join_timeout):
+		_join_timeout.stop()
+	if _selected_mode == 6:
+		_set_status("Connected to %s." % _join_target)
+
+
+func _on_local_join_timeout() -> void:
+	if NetworkManager.is_online and not NetworkManager.is_host and NetworkManager.get_roster().size() < 2:
+		var msg := "Host %s did not respond (check IP, port, and firewall)." % _join_target
+		NetworkManager.last_local_error = msg
+		_set_status(msg, true)
+		NetworkManager.stop()

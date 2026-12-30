@@ -30,6 +30,9 @@ var _scoreboard_rows: Dictionary = {}   # pid -> Label
 var _scoreboard_pids: Array = []
 var _scoreboard_t: float = 0.0
 
+# ── Local-server lobby / waiting status ──
+var _lobby_lbl: Label
+
 # ── Key-help overlay ──
 var _help_panel: PanelContainer
 var _help_visible: bool = false
@@ -55,6 +58,7 @@ func _ready() -> void:
 	_on_health_changed(2, GameManager.get_health(2), GameManager.max_health)
 	_on_mode_changed(GameManager.is_3d_mode)
 	_refresh_scoreboard()
+	_refresh_lobby_status()
 
 	if winner_label:
 		winner_label.visible = false
@@ -91,11 +95,12 @@ func _process_prof(delta: float) -> void:
 		if _weapon_pop_t <= 0.0:
 			weapon_popup.visible = false
 
-	if _scoreboard_panel != null and _scoreboard_panel.visible:
+	if _scoreboard_panel != null and _scoreboard_panel.visible or (_lobby_lbl != null and _lobby_lbl.visible):
 		_scoreboard_t -= delta
 		if _scoreboard_t <= 0.0:
 			_scoreboard_t = 0.25
 			_refresh_scoreboard()
+			_refresh_lobby_status()
 
 
 func _on_weapon_changed(_player_id: int, weapon_name: String) -> void:
@@ -162,6 +167,7 @@ func _build_scoreboard() -> void:
 
 
 func _refresh_scoreboard(_arg = null) -> void:
+	_refresh_lobby_status()
 	var roster: Array = NetworkManager.get_roster() if NetworkManager else []
 	if roster.size() <= 2:
 		if _scoreboard_panel:
@@ -207,6 +213,53 @@ func _refresh_scoreboard(_arg = null) -> void:
 		var col := Color(0.85, 0.15, 0.15) if (pid % 2) == 1 else Color(0.25, 0.6, 1.0)
 		if hp <= 0.0: col = Color(0.45, 0.45, 0.5)
 		(row as Label).add_theme_color_override("font_color", col)
+
+
+## "Players: X | Port: 7788 | Waiting/Ready..." for local hosted / listen server matches.
+func _build_lobby_status() -> void:
+	_lobby_lbl = Label.new()
+	_lobby_lbl.name = "LobbyStatus"
+	_lobby_lbl.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_lobby_lbl.offset_left = -195
+	_lobby_lbl.offset_top = 54
+	_lobby_lbl.offset_right = 195
+	_lobby_lbl.offset_bottom = 88
+	_lobby_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_lobby_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_lobby_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_lobby_lbl.add_theme_font_size_override("font_size", 13)
+	_lbl_style_lobby(_lobby_lbl)
+	add_child(_lobby_lbl)
+
+
+func _lbl_style_lobby(lbl: Label) -> void:
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.04, 0.06, 0.11, 0.78)
+	style.border_width_left = 1; style.border_width_right = 1
+	style.border_width_top = 1; style.border_width_bottom = 1
+	style.border_color = Color(0.25, 0.72, 0.95, 0.65)
+	style.corner_radius_top_left = 8; style.corner_radius_top_right = 8
+	style.corner_radius_bottom_left = 8; style.corner_radius_bottom_right = 8
+	style.content_margin_left = 12; style.content_margin_right = 12
+	lbl.add_theme_stylebox_override("normal", style)
+
+
+func _refresh_lobby_status() -> void:
+	var online := NetworkManager != null and NetworkManager.is_online and NetworkManager.is_enet()
+	if not online:
+		if _lobby_lbl:
+			_lobby_lbl.visible = false
+		return
+	if _lobby_lbl == null:
+		_build_lobby_status()
+	_lobby_lbl.visible = true
+	var count := maxi(NetworkManager.get_roster().size(), 1)
+	var ready := (GameManager.round_state == GameManager.ROUND_PLAYING) and count >= 2
+	_lobby_lbl.text = "Players: %d | Port: %d | %s" % [count, int(NetworkManager.server_port), "READY" if ready else "WAITING..."]
+
+
+func get_lobby_status_text() -> String:
+	return str(_lobby_lbl.text) if _lobby_lbl else ""
 
 
 func get_scoreboard_lines() -> Array:

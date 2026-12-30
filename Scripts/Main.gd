@@ -158,6 +158,8 @@ func _apply_cli_network() -> void:
 	var client_target := ""
 	var port := NetworkManager.DEFAULT_PORT
 	var do_match := false
+	var bot_count := 0
+	var bot_pids_arg: Array = []
 	for a in args:
 		var s := str(a)
 		if s == "--match" or s.begins_with("--match="):
@@ -178,14 +180,12 @@ func _apply_cli_network() -> void:
 			cli_transport = s.trim_prefix("--transport=").to_lower()
 			explicit_transport = true
 		elif s.begins_with("--bots="):
-			var n := clampi(int(s.trim_prefix("--bots=")), 0, 31)
-			for b in range(1, n + 1):
-				GameManager.set_bot(b, true)
+			bot_count = clampi(int(s.trim_prefix("--bots=")), 0, 31)
 		elif s.begins_with("--bot-pids="):
 			for tok in s.trim_prefix("--bot-pids=").split(","):
 				var bid := int(str(tok).strip_edges())
-				if bid > 0 and bid <= 32:
-					GameManager.set_bot(bid, true)
+				if bid > 1 and bid <= 32:
+					bot_pids_arg.append(bid)
 	if do_match:
 		var res := await NetworkManager.request_match({})
 		if res.get("ok") != true:
@@ -213,6 +213,11 @@ func _apply_cli_network() -> void:
 		var err := NetworkManager.start_server(kind, 0, port, room_code)
 		_slog("[NETCLI] server transport=%s port=%d room=%s err='%s'" % [kind, NetworkManager.server_port, NetworkManager.get_room_code(), err])
 		if str(err) == "":
+			if bot_pids_arg.is_empty():
+				NetworkManager.set_local_bots(bot_count)
+			else:
+				NetworkManager.set_local_bot_pids(bot_pids_arg)
+			_slog("[NETCLI] bots=%s roster=%s" % [str(GameManager.bot_pids.keys()), str(NetworkManager.get_roster().size())])
 			call_deferred("_start_game")
 	elif client_target != "":
 		var kind := cli_transport
@@ -268,6 +273,9 @@ func _run_netstat() -> void:
 	var sec := 6.0
 	var hit_pid := 0
 	var hit_amt := 0.0
+	var gloo_pid := 0
+	var gloo_pos := Vector3.ZERO
+	var do_restart := ("--netstat-restart" in OS.get_cmdline_user_args())
 	var quit_after := ("--netstat-quit" in OS.get_cmdline_user_args())
 	for a in OS.get_cmdline_user_args():
 		var arg := str(a)
@@ -278,10 +286,37 @@ func _run_netstat() -> void:
 			if parts.size() == 2:
 				hit_pid = int(parts[0])
 				hit_amt = float(parts[1])
-	await get_tree().create_timer(maxf(0.5, sec - 2.0)).timeout
+		elif arg.begins_with("--netstat-gloo="):
+			var parts := arg.trim_prefix("--netstat-gloo=").split(":")
+			gloo_pid = int(parts[0])
+			if parts.size() == 2:
+				var cs := str(parts[1]).split(",")
+				if cs.size() == 2:
+					gloo_pos = Vector3(float(cs[0]), 0.0, float(cs[1]))
+	await get_tree().create_timer(0.8).timeout
+	_slog("[NETSTAT] join mode=%s pid=%d online=%s roster=%s spawned3d=%s spawned2d=%s" % [
+		"server" if NetworkManager.is_server_authority() else "client",
+		NetworkManager.local_pid(), str(NetworkManager.is_online),
+		str(NetworkManager.get_roster().size()), str(_spawned_3d.keys()), str(_spawned_2d.keys())])
+	await get_tree().create_timer(maxf(0.5, sec - 2.8)).timeout
 	if hit_pid > 0 and hit_amt > 0.0 and NetworkManager.is_server_authority():
 		GameManager.apply_damage(hit_pid, hit_amt, 1, "netstat")
 		_slog("[NETSTAT] hit pid=%d amt=%.1f roster=%s health=%s round=%s over=%s" % [hit_pid, hit_amt, str(NetworkManager.get_roster()), str(GameManager.get_health_map()), GameManager.round_state, str(GameManager._is_over)])
+	if gloo_pid > 0 and NetworkManager.is_server_authority():
+		_gloo_cd[gloo_pid] = 0.0
+		var gb := _node_for_pid_3d(gloo_pid)
+		if gb == null:
+			_slog("[NETSTAT] gloo_no_body pid=%d" % gloo_pid)
+		if gb:
+			var gp: Vector3 = gloo_pos if gloo_pos != Vector3.ZERO else Vector3(gb.global_position) + Vector3(0.0, 0.0, 2.6)
+			var gw = _authority_spawn_gloo(gloo_pid, gp, 0.0, true, false)
+			if gw:
+				var wid := int(gw.get("wall_id"))
+				_slog("[NETSTAT] gloo_spawn id=%d owner=%d hp=%.0f pos=%s" % [wid, gloo_pid, float(gw.get("hp")), str(gw.global_position)])
+				_authority_damage_wall(wid, 60.0)
+				_slog("[NETSTAT] gloo_crack id=%d hp=%.0f stage=%d" % [wid, float(gw.get("hp")), int(gw.get("_crack_stage"))])
+				_authority_damage_wall(wid, 200.0)
+				_slog("[NETSTAT] gloo_shatter id=%d alive=%d" % [wid, _alive_gloo_walls().size()])
 	for cycle in 3:
 		if cycle > 0:
 			await get_tree().create_timer(2.0).timeout
@@ -296,13 +331,23 @@ func _run_netstat() -> void:
 			var b := _node_for_pid_3d(pid)
 			if b:
 				pos3[pid] = [snappedf(b.global_position.x, 0.01), snappedf(b.global_position.y, 0.01), snappedf(b.global_position.z, 0.01)]
-		_slog("[NETSTAT] mode=%s pid=%d online=%s round=%s over=%s roster=%s spawned3d=%s spawned2d=%s hp=%s pos3d=%s snap=%s" % [
+		_slog("[NETSTAT] mode=%s pid=%d online=%s round=%s over=%s roster=%s spawned3d=%s spawned2d=%s hp=%s pos3d=%s gloo=%d snap=%s" % [
 			"server" if NetworkManager.is_server_authority() else "client",
 			NetworkManager.local_pid(), str(NetworkManager.is_online),
 			GameManager.round_state, str(GameManager._is_over), str(pids),
 			str(_spawned_3d.keys()), str(_spawned_2d.keys()), str(hp), str(pos3),
-			str(get_snapshot_stats())])
+			_alive_gloo_walls().size(), str(get_snapshot_stats())])
+	if do_restart and NetworkManager.is_server_authority():
+		GameManager.restart_match()
+		_slog("[NETSTAT] restart round=%s health=%s roster=%s" % [GameManager.round_state, str(GameManager.get_health_map()), str(NetworkManager.get_roster().size())])
+	if hud and hud.has_method("get_lobby_status_text"):
+		_slog("[NETSTAT] lobby='%s' scoreboard=%s" % [str(hud.call("get_lobby_status_text")), str(hud.call("get_scoreboard_lines"))])
 	if quit_after:
+		if NetworkManager and NetworkManager.is_online:
+			if not NetworkManager.is_server_authority():
+				NetworkManager.send_to_authority("client_quit", {})
+				await get_tree().create_timer(0.25).timeout
+			NetworkManager.stop()
 		get_tree().quit()
 
 
@@ -1856,11 +1901,15 @@ func _start_game() -> void:
 			NetworkManager.register_handler("gloo_break", _on_netbus_gloo_break)
 		if not NetworkManager.is_registered_netbus_handler("gloo_state"):
 			NetworkManager.register_handler("gloo_state", _on_netbus_gloo_state)
+		if not NetworkManager.is_registered_netbus_handler("gloo_spawn"):
+			NetworkManager.register_handler("gloo_spawn", _on_netbus_gloo_spawn)
 		if not NetworkManager.is_registered_netbus_handler("bomb_explode"):
 			NetworkManager.register_handler("bomb_explode", _on_netbus_bomb_explode)
 		if NetworkManager.is_server_authority():
 			NetworkManager.is_game_started = true
 			GameManager.set_round_state(GameManager.ROUND_PLAYING)
+			if not NetworkManager.is_registered_netbus_handler("client_quit"):
+				NetworkManager.register_handler("client_quit", _on_netbus_client_quit)
 		_setup_network_authorities()
 		NetworkManager.notify_client_ready()
 		if not NetworkManager.peer_disconnected.is_connected(_on_peer_disconnected):
@@ -1872,9 +1921,15 @@ func _start_game() -> void:
 
 
 func _on_match_restarted() -> void:
+	GameManager.ensure_roster()
+	_sync_roster_bodies()
 	var count := NetworkManager.get_roster().size()
 	if NetworkManager.is_online and NetworkManager.is_server_authority():
+		for w in _alive_gloo_walls():
+			w.call("shatter")
+		NetworkManager.send_to_clients("gloo_state", {"walls": []})
 		GameManager.set_round_state(GameManager.ROUND_PLAYING)
+		GameManager._broadcast_round_state()
 	for pid in _spawned_3d.keys():
 		var b = _spawned_3d[pid]
 		if b and b.has_method("reset_state"):
@@ -1914,14 +1969,23 @@ func _human_2d() -> Node2D:
 
 func _on_peer_disconnected() -> void:
 	if NetworkManager and NetworkManager.is_host:
+		if NetworkManager.transport != "websocket":
+			return
 		NetworkManager.is_game_started = false
 		if hud and hud.has_node("ModeLabel"):
 			var lbl = hud.get_node("ModeLabel") as Label
 			if lbl:
 				lbl.text = "⚠️ PLAYER DISCONNECTED — ROOM STILL OPEN FOR RECONNECT!"
 		return
+	call_deferred("_on_peer_disconnected_client")
+
+
+func _on_peer_disconnected_client() -> void:
 	if NetworkManager:
 		NetworkManager.stop()
+	if "--netstat" in OS.get_cmdline_user_args() or "--netstat" in OS.get_cmdline_args():
+		get_tree().quit()
+		return
 	get_tree().reload_current_scene()
 
 
@@ -2246,6 +2310,24 @@ func _serialize_gloo_walls() -> Array:
 	return out
 
 
+func _apply_gloo_wall_dict(d: Dictionary) -> void:
+	var id := int(d.get("wall_id", 0))
+	if id <= 0:
+		return
+	var w: Node = _find_gloo_wall(id)
+	if w == null and env_3d:
+		w = _GlueWallScript.new()
+		w.name = "GlueWall"
+		env_3d.add_child(w)
+	if w and w.has_method("setup_wall"):
+		w.call("setup_wall", id, int(d.get("owner_pid", d.get("owner_id", 2))),
+			float(d.get("hp", 200.0)),
+			float(d.get("life", 22.0)),
+			int(d.get("crack_stage", 0)),
+			d.get("pos", Vector3.ZERO) if d.get("pos", Vector3.ZERO) is Vector3 else Vector3.ZERO,
+			float(d.get("yaw", 0.0)))
+
+
 func _apply_gloo_state(walls: Array) -> void:
 	var seen: Dictionary = {}
 	for d in walls:
@@ -2255,18 +2337,7 @@ func _apply_gloo_state(walls: Array) -> void:
 		if id <= 0:
 			continue
 		seen[id] = true
-		var w: Node = _find_gloo_wall(id)
-		if w == null and env_3d:
-			w = _GlueWallScript.new()
-			w.name = "GlueWall"
-			env_3d.add_child(w)
-		if w and w.has_method("setup_wall"):
-			w.call("setup_wall", id, int(d.get("owner_pid", d.get("owner_id", 2))),
-				float(d.get("hp", 200.0)),
-				float(d.get("life", 22.0)),
-				int(d.get("crack_stage", 0)),
-				d.get("pos", Vector3.ZERO) if d.get("pos", Vector3.ZERO) is Vector3 else Vector3.ZERO,
-				float(d.get("yaw", 0.0)))
+		_apply_gloo_wall_dict(d)
 	for w in _alive_gloo_walls():
 		if not seen.has(int(w.get("wall_id"))):
 			w.call("shatter")
@@ -2425,6 +2496,15 @@ func _on_netbus_gloo_state(_t: String, payload: Dictionary, _sender_peer: int, _
 		_apply_gloo_state(walls)
 
 
+func _on_netbus_gloo_spawn(_t: String, payload: Dictionary, _sender_peer: int, _env: Dictionary) -> void:
+	if NetworkManager and NetworkManager.is_server_authority():
+		return
+	if _spawned_3d.is_empty() and NetworkManager and NetworkManager.is_online:
+		_start_game()
+	if payload is Dictionary:
+		_apply_gloo_wall_dict(payload)
+
+
 func _on_netbus_bomb_explode(_t: String, payload: Dictionary, sender_peer: int, envelope: Dictionary) -> void:
 	if not NetworkManager or not NetworkManager.is_server_authority():
 		return
@@ -2469,6 +2549,10 @@ func _authority_bomb_explode(pos: Vector3, pid: int) -> void:
 
 
 func _on_peer_left(pid: int, peer_id: int) -> void:
+	call_deferred("_on_peer_left_deferred", pid, peer_id)
+
+
+func _on_peer_left_deferred(pid: int, peer_id: int) -> void:
 	_snap_cache.erase(peer_id)
 	_snap_full_t.erase(peer_id)
 	_slog("[NET] peer_left pid=%d peer=%d roster=%s" % [pid, peer_id, str(NetworkManager.get_roster())])
@@ -2486,6 +2570,10 @@ func _on_peer_left(pid: int, peer_id: int) -> void:
 		GameManager._health.erase(pid)
 		GameManager._scores.erase(pid)
 		GameManager._broadcast_round_state()
+	if NetworkManager.is_server_authority() and not NetworkManager._local_bots.has(pid):
+		GameManager.set_bot(pid, false)
+		_setup_ai()
+	_sync_roster_bodies()
 	for w in _alive_gloo_walls():
 		if int(w.get("owner_pid")) == pid:
 			_gloo_broken_sent[int(w.get("wall_id"))] = true
@@ -2523,6 +2611,27 @@ func _sync_roster_bodies() -> void:
 		return
 	var roster := NetworkManager.get_roster()
 	var count := maxi(roster.size(), 1)
+	var wanted: Dictionary = {}
+	for entry in roster:
+		var wp := int(entry.get("pid", 0))
+		if wp > 0:
+			wanted[wp] = true
+	for pid in _spawned_3d.keys():
+		if not wanted.has(int(pid)):
+			var old3 = _spawned_3d[int(pid)]
+			if old3 and is_instance_valid(old3):
+				old3.queue_free()
+			_spawned_3d.erase(int(pid))
+			if int(pid) == 1: p1_3d = null
+			elif int(pid) == 2: p2_3d = null
+	for pid in _spawned_2d.keys():
+		if not wanted.has(int(pid)):
+			var old2 = _spawned_2d[int(pid)]
+			if old2 and is_instance_valid(old2):
+				old2.queue_free()
+			_spawned_2d.erase(int(pid))
+			if int(pid) == 1: p1_2d = null
+			elif int(pid) == 2: p2_2d = null
 	var extra_idx := 0
 	for entry in roster:
 		var pid := int(entry.get("pid", 0))
@@ -2564,12 +2673,51 @@ func _sync_roster_bodies() -> void:
 func _on_roster_changed(_roster: Array) -> void:
 	if GameManager:
 		GameManager.ensure_roster()
-	if not NetworkManager.is_online or NetworkManager.is_server_authority():
+	if not NetworkManager.is_online:
+		return
+	if NetworkManager.is_server_authority():
+		if env_3d:
+			call_deferred("_on_roster_changed_server")
 		return
 	if _spawned_3d.is_empty():
 		call_deferred("_start_game")
 	else:
-		_sync_roster_bodies()
+		call_deferred("_on_roster_changed_client", _roster.duplicate())
+
+
+func _on_roster_changed_client(roster: Array) -> void:
+	if not NetworkManager or not NetworkManager.is_online or NetworkManager.is_server_authority():
+		return
+	var wanted: Dictionary = {}
+	for entry in roster:
+		var rp := int(entry.get("pid", 0))
+		if rp > 0:
+			wanted[rp] = true
+	var removed: Array = []
+	for pid in _spawned_3d.keys():
+		if not wanted.has(int(pid)):
+			removed.append(int(pid))
+	for pid in removed:
+		_on_peer_left(int(pid), 0)
+	_sync_roster_bodies()
+
+
+func _on_roster_changed_server() -> void:
+	if not env_3d or not is_instance_valid(env_3d) or not NetworkManager or not NetworkManager.is_server_authority():
+		return
+	_sync_roster_bodies()
+	if GameManager.ai_mode or GameManager.bot_pids.size() > 0:
+		_setup_ai()
+	GameManager._broadcast_round_state()
+
+
+func _on_netbus_client_quit(_t: String, _payload: Dictionary, sender_peer: int, _env: Dictionary) -> void:
+	if not NetworkManager or not NetworkManager.is_server_authority() or sender_peer <= 1:
+		return
+	if NetworkManager.get_pid_for_peer(sender_peer) <= 0:
+		return
+	_slog("[NET] client_quit peer=%d" % sender_peer)
+	NetworkManager._on_peer_disconnected(sender_peer)
 
 
 func _setup_network_authorities() -> void:

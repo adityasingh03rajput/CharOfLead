@@ -589,6 +589,7 @@ func restart_match() -> void:
 	is_3d_mode = true
 	_warned_this_cycle = false
 	set_round_state(ROUND_PLAYING)
+	_broadcast_round_state()
 	mode_changed.emit(true)
 	_start_random_timer()
 	match_restarted.emit()

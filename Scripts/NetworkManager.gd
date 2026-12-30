@@ -38,6 +38,8 @@ var net_tick: int = 0
 var _roster: Dictionary = {}       # pid (int) -> peer_id (int)
 var _peer_to_pid: Dictionary = {}
 var _ready_peers: Dictionary = {}  # clients that finished _start_game() and are ready for RPCs  # peer_id (int) -> pid (int)
+var _local_bots: Dictionary = {}   # server-authored local bot PIDs (peer_id 1)
+var last_local_error: String = ""  # shown by MainMenu after a failed direct ENet join
 var _next_pid: int = 2
 var _netbus_handlers: Dictionary = {}
 # Step 2: per-peer NetBus flood protection.
@@ -85,16 +87,21 @@ func make_envelope(t: String, payload: Dictionary = {}, pid: int = -1) -> Dictio
 ## Sorted [{pid: int, peer_id: int}, ...]. Offline returns the local 2-player set
 ## so Main.gd can spawn both fighters identically in solo / split-screen / probe runs.
 func get_roster() -> Array:
-	if not is_online or _roster.is_empty():
+	if not is_online or (_roster.is_empty() and _local_bots.is_empty()):
 		return [{"pid": 1, "peer_id": 1}, {"pid": 2, "peer_id": 1}]
 	var out: Array = []
 	for pid in _roster.keys():
 		out.append({"pid": int(pid), "peer_id": int(_roster[pid])})
+	if is_online and is_host:
+		for pid in _local_bots.keys():
+			out.append({"pid": int(pid), "peer_id": 1, "bot": true})
 	out.sort_custom(func(a, b): return int(a["pid"]) < int(b["pid"]))
 	return out
 
 
 func get_peer_for_pid(pid: int) -> int:
+	if is_online and is_host and _local_bots.has(pid):
+		return 1
 	return int(_roster.get(pid, 1))
 
 
@@ -219,7 +226,12 @@ func _dispatch_netbus(envelope: Dictionary, sender_peer: int) -> void:
 			_peer_to_pid.clear()
 			for entry in incoming:
 				if entry is Dictionary and entry.has("pid") and entry.has("peer_id"):
-					_register_pid(int(entry["pid"]), int(entry["peer_id"]), false)
+					var ep := int(entry["peer_id"])
+					var epid := int(entry["pid"])
+					if ep == 1 and entry.get("bot", false) == true:
+						_roster[epid] = ep
+					else:
+						_register_pid(epid, ep, false)
 		roster_changed.emit(get_roster())
 	if "--netbus-debug" in OS.get_cmdline_user_args() or "--netbus-debug" in OS.get_cmdline_args():
 		print("[NETBUS] t=%s s=%d pid=%d from=%d is_host=%s roster=%s" % [t, int(envelope.get("s", -1)), int(envelope.get("pid", -1)), sender_peer, str(is_host), str(get_roster())])
@@ -244,12 +256,54 @@ func _register_pid(pid: int, peer_id: int, emit_signal: bool = true) -> void:
 func allocate_pid(peer_id: int) -> int:
 	if _peer_to_pid.has(peer_id):
 		return int(_peer_to_pid[peer_id])
+	while _next_pid <= MAX_PLAYERS and (_roster.has(_next_pid) or _local_bots.has(_next_pid)):
+		_next_pid += 1
 	if _next_pid > MAX_PLAYERS:
 		return -1
 	var pid := _next_pid
 	_next_pid += 1
 	_register_pid(pid, peer_id)
 	return pid
+
+
+## Server-authored bot fill: reserve PIDs (peer 1) so clients see and sync the
+## same roster without going through the matchmaker.
+func set_local_bots(count: int) -> void:
+	var desired := {}
+	var n := clampi(count, 0, MAX_PLAYERS - maxi(_roster.size(), 1))
+	var pid := 2
+	while desired.size() < n and pid <= MAX_PLAYERS:
+		if not _roster.has(pid):
+			desired[pid] = true
+		pid += 1
+	_apply_local_bots(desired)
+
+
+func set_local_bot_pids(pids: Array) -> void:
+	var desired := {}
+	for item in pids:
+		var p := int(item)
+		if p <= 1 or p > MAX_PLAYERS or _roster.has(p) or p == _local_pid:
+			continue
+		desired[p] = true
+		if desired.size() >= MAX_PLAYERS - maxi(_roster.size(), 1):
+			break
+	_apply_local_bots(desired)
+
+
+func _apply_local_bots(desired: Dictionary) -> void:
+	if not is_online or not is_host:
+		return
+	if desired.size() == _local_bots.size() and desired.keys() == _local_bots.keys():
+		return
+	_local_bots = desired
+	if GameManager:
+		GameManager.bot_pids.clear()
+		for bp in _local_bots.keys():
+			GameManager.set_bot(int(bp), true)
+	roster_changed.emit(get_roster())
+	broadcast("roster", {"roster": get_roster(), "server_pid": _local_pid,
+		"map": GameManager.selected_map if GameManager else 0})
 
 
 func _assign_role_to_peer(peer_id: int, pid: int, map_id: int = 0) -> void:
@@ -281,7 +335,7 @@ func is_webrtc() -> bool: return transport == "webrtc"
 
 
 ## Returns {"peer": MultiplayerPeer|null, "port": int, "error": String}.
-func _create_peer(kind: String, is_server: bool, target: String = "", port: int = DEFAULT_PORT) -> Dictionary:
+func _create_peer(kind: String, is_server: bool, target: String = "", port: int = DEFAULT_PORT, exact_port: bool = false) -> Dictionary:
 	set_transport(kind)
 	if transport == "webrtc":
 		return {"peer": null, "port": port, "error": "WebRTC requires a signaling-provided WebRTCMultiplayerPeer; call attach_webrtc_peer()."}
@@ -292,12 +346,14 @@ func _create_peer(kind: String, is_server: bool, target: String = "", port: int 
 		var ep := ENetMultiplayerPeer.new()
 		if is_server:
 			err = ep.create_server(port, MAX_PLAYERS, 1, 0, 0)
-			if err != OK:
+			if err != OK and not exact_port:
 				for alt_port in range(port + 1, port + 11):
 					err = ep.create_server(alt_port, MAX_PLAYERS, 1, 0, 0)
 					if err == OK:
 						port = alt_port
 						break
+			if err != OK:
+				return {"peer": null, "port": port, "error": "Port %d is busy (ENet error %d)." % [port, err]}
 		else:
 			err = ep.create_client(target, port, 1, 0, 0)
 		if err != OK:
@@ -515,14 +571,15 @@ func _connect_multiplayer_signals() -> void:
 # ── Start / join / stop ───────────────────────────────────────────────────────
 
 ## Start a server. kind: "websocket" | "enet". chosen_role applies to WebSocket host.
-func start_server(kind: String = "websocket", chosen_role: int = 0, port: int = DEFAULT_PORT, room_code: String = "") -> String:
+func start_server(kind: String = "websocket", chosen_role: int = 0, port: int = DEFAULT_PORT, room_code: String = "", exact_port: bool = false) -> String:
 	stop()
+	last_local_error = ""
 	if room_code.strip_edges() != "":
 		current_room_code = room_code.strip_edges()
 	else:
 		generate_random_room_code()
 	_local_pid = (randi_range(1, 2) if chosen_role == 0 else chosen_role) if kind == "websocket" and chosen_role in [1, 2] else 1
-	var created := _create_peer(kind, true, "", port)
+	var created := _create_peer(kind, true, "", port, exact_port)
 	if created["error"] != "":
 		return created["error"]
 	multiplayer.multiplayer_peer = created["peer"]
@@ -546,11 +603,13 @@ func start_host(chosen_role: int = 0, port: int = DEFAULT_PORT) -> String:
 ## Connect as a client. kind "enet" takes ip:port; "websocket" takes code/IP/URL.
 func connect_client(kind: String, target: String, port: int = DEFAULT_PORT, room_code: String = "") -> String:
 	stop()
+	last_local_error = ""
 	save_last_code(target)
 	var created := _create_peer(kind, false, target, port)
 	if created["error"] != "":
 		return created["error"]
 	multiplayer.multiplayer_peer = created["peer"]
+	server_port = int(created["port"])
 	_connect_multiplayer_signals()
 	is_online      = true
 	is_host        = false
@@ -582,6 +641,7 @@ func stop() -> void:
 	net_tick        = 0
 	_roster.clear()
 	_peer_to_pid.clear()
+	_local_bots.clear()
 	_ready_peers.clear()
 	_next_pid = 2
 	if multiplayer:
@@ -620,13 +680,25 @@ static func load_last_code() -> String:
 	return ""
 
 
-func get_local_ip() -> String:
-	for addr in IP.get_local_addresses():
-		if addr.begins_with("169.254.") or addr.begins_with("127."):
+## Private LAN IPv4 addresses: 10.x, 172.16-31.x, 192.168.x.
+static func get_private_lan_addresses() -> Array:
+	var out: Array = []
+	for raw in IP.get_local_addresses():
+		var addr := str(raw)
+		var parts := addr.split(".")
+		if parts.size() != 4:
 			continue
-		if addr.begins_with("192.168.") or addr.begins_with("10.") or addr.begins_with("172."):
-			return addr
-	return "127.0.0.1"
+		var a := int(parts[0])
+		var b := int(parts[1])
+		var is_private := (a == 10) or (a == 192 and b == 168) or (a == 172 and b >= 16 and b <= 31)
+		if is_private and not out.has(addr):
+			out.append(addr)
+	return out
+
+
+func get_local_ip() -> String:
+	var lans := get_private_lan_addresses()
+	return str(lans[0]) if not lans.is_empty() else "127.0.0.1"
 
 
 func get_room_code() -> String:
@@ -720,10 +792,25 @@ func _on_connected_to_server() -> void:
 
 func _on_connection_failed() -> void:
 	is_online = false
+	last_local_error = "Host unreachable. Check IP, port, and local firewall."
 	connection_failed.emit()
 
 
 func _on_peer_disconnected(id: int) -> void:
+	call_deferred("_on_peer_disconnected_deferred", id)
+
+
+func _on_peer_disconnected_deferred(id: int) -> void:
+	if not is_online and not is_host:
+		return
+	if not is_host and id == 1:
+		# Server/host went away: stop cleanly without tearing down bodies mid-shutdown.
+		is_online = false
+		last_local_error = "Host disconnected."
+		_ready_peers.clear()
+		peer_disconnected.emit()
+		connection_failed.emit()
+		return
 	if remote_peer_id == id:
 		remote_peer_id = 0
 	_rx_msgs.erase(id)
@@ -735,8 +822,12 @@ func _on_peer_disconnected(id: int) -> void:
 		peer_left.emit(pid, id)
 	_ready_peers.erase(id)
 	if is_host:
-		broadcast("peer_left", {"pid": pid, "peer_id": id})
-	peer_disconnected.emit()
+		broadcast("roster", {"roster": get_roster(), "server_pid": _local_pid,
+			"map": GameManager.selected_map if GameManager else 0})
+		if pid != -1:
+			broadcast("peer_left", {"pid": pid, "peer_id": id})
+	if not is_host and id == 1:
+		peer_disconnected.emit()
 
 
 @rpc("any_peer", "call_remote", "reliable")
